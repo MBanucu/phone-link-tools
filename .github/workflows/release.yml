@@ -14,11 +14,9 @@ name: release
 #   workflow:     release.yml
 #   environment:  pypi
 #
-# The repository is still MBanucu/phone-link-tools today and will be renamed to
-# MBanucu/phone-tools. PyPI checks the repository name in the OIDC claim, so the
-# pending publisher must name MBanucu/phone-tools, and the first release has to
-# wait until the rename has happened. Until then this workflow will fail at the
-# upload step, not before.
+# PyPI checks the repository name in the OIDC claim, so the pending publisher
+# must name MBanucu/phone-tools exactly (the old name redirects for git and the
+# API, but not in the claim) before the first tag is pushed.
 on:
   push:
     tags:

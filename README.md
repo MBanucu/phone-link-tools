@@ -9,9 +9,6 @@ DokeOS autostart toggler.
   `phone-state`, `phone-wake`, `phone-unlock`, `phone-prepare`, `phone-reboot`.
 - `autotoggle/` — accessibility service that drives DokeOS's per-app
   *Auto Start Management* list.
-- `reboot.sh` — the legacy restart helper (superseded by `phone-reboot`).
-- `unlock.sh` — the legacy bash unlock helper (folded into `phone-unlock` by a
-  later change).
 
 ## Install
 
@@ -29,9 +26,6 @@ cd phone-tools
 pip install -e .
 phone-prepare --json
 ```
-
-The repository is currently `MBanucu/phone-link-tools` and is being renamed to
-`MBanucu/phone-tools`; until that lands, use `phone-link-tools` in both URLs.
 
 The Nix flake exposes `packages.<system>.phone-tools` for `x86_64-linux` and
 `aarch64-linux`, with `default` pointing at it, and a `devShell` that puts the
@@ -469,7 +463,7 @@ wants `android.jar` (in `./android.jar` or `$HOME/android-sdk/platforms/*/`) and
 the debug keystore:
 
 ```bash
-cd ~/phone-link-tools/autotoggle && bash build.sh
+cd ~/phone-tools/autotoggle && bash build.sh
 adb install -r build/phone-link-autotoggle.apk
 ```
 
@@ -537,21 +531,26 @@ into view with a half-page nudge.
 
 ## Boot workflow
 
-`reboot.sh` sends the reboot and blocks until a **new** kernel boot id is there,
-so callers never race the old adbd:
+`phone-reboot` sends the reboot and waits for both `sys.boot_completed=1` and a
+responsive package manager, so a caller never races the old adbd or a boot that
+is only half up:
 
 ```bash
-./reboot.sh                 # wait up to 300 s
-./reboot.sh --timeout 120
-PHONE_SERIAL=<serial> ./reboot.sh
+phone-reboot --yes                 # wait up to 180 s
+phone-reboot --yes --timeout 120
+phone-reboot --yes --unlock        # unlock once it is up
 ```
 
-The legacy `unlock.sh` clears the keyguard; it never stores the PIN. New code
-should use `phone-unlock`, which does not accept the PIN as an argument:
+Without `--yes` on a non-interactive stdin it refuses and changes nothing. The
+wait is bounded: on timeout it exits non-zero and prints the last boot and
+package-manager state instead of pretending the phone is ready.
+
+`phone-unlock` is the only unlock: it wakes the panel, raises the PIN bouncer,
+types the PIN once and verifies the keyguard from system state. It takes the
+PIN from `$PHONE_PIN` or `--pin-file`, never from an argument:
 
 ```bash
-PHONE_PIN=1234 ./unlock.sh          # legacy helper
-phone-unlock                        # the shared tool, PIN from env or file
+phone-unlock                        # PIN from $PHONE_PIN or $PHONE_SECRETS
 phone-unlock --pin-file ~/.phone-secrets --json
 ```
 
@@ -559,7 +558,7 @@ A typical pre-unlock check, remembering that the phone is the laptop's only
 uplink and has to be unlocked again at the end of it:
 
 ```bash
-./reboot.sh
+phone-reboot --yes
 sleep 30
 adb shell dumpsys user | grep -m1 'State:'   # RUNNING_LOCKED
 # ... inspect whatever is supposed to run while locked ...
