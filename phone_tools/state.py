@@ -1,0 +1,260 @@
+"""phone-state: print one JSON object describing the selected phone.
+
+Every value is read from the device or from the environment. A field that the
+device output does not expose is `unknown` (or `null` for pin_source); it is
+never rounded up to the answer a caller wants to hear. The PIN itself is only
+ever detected, never read into this process's output.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections.abc import Callable, Iterable, Mapping
+
+from . import __version__
+from .adb import (
+    Adb,
+    AdbError,
+    Device,
+    SelectionError,
+    choose,
+    describe,
+    parse_devices,
+)
+
+DEFAULT_SECRETS = "/etc/nixos/phone-socks-secrets"
+
+_DISPLAY_RE = re.compile(r"^[ \t]*Display State[ \t]*=[ \t]*([A-Za-z_]+)", re.M)
+_POWER_RE = re.compile(r"^[ \t]*mWakefulness[ \t]*=[ \t]*([A-Za-z_]+)", re.M)
+_KEYGUARD_RE = re.compile(
+    r"\bmIsKeyguardShowing[ \t]*[:=][ \t]*(true|false)\b", re.I
+)
+_BOUNCER_RE = re.compile(r"\bmBouncerVisible[ \t]*[:=][ \t]*(true|false)\b", re.I)
+_LOCKOUT_DEADLINE_RE = re.compile(
+    r"\b(?:mKeyguardLockoutDeadline|mLockoutAttemptDeadline|mLockoutDeadline|"
+    r"LockoutAttemptDeadline)[ \t]*[=:][ \t]*(-?\d+)\b"
+)
+_LOCKOUT_BOOL_RE = re.compile(
+    r"\b(?:mIsLockedOut|mLockoutActive|mKeyguardLockedOut)[ \t]*[:=][ \t]*"
+    r"(true|false)\b",
+    re.I,
+)
+
+# ON is the only state that means the panel is usable. DOZE is the AOD and the
+# suspend states are the panel off; both answer "off" rather than "on".
+_DISPLAY_STATES = {
+    "on": "on",
+    "off": "off",
+    "doze": "off",
+    "doze_suspend": "off",
+    "off_suspend": "off",
+    "suspend": "off",
+}
+_POWER_STATES = {
+    "awake": "on",
+    "asleep": "off",
+    "dozing": "off",
+    "dreaming": "off",
+    "quiescent": "off",
+}
+_STAY_ON_BITS = ((1, "ac"), (2, "usb"), (4, "wireless"))
+
+
+def _agreed(states: Iterable[str]) -> str:
+    known = {state for state in states if state != "unknown"}
+    return known.pop() if len(known) == 1 else "unknown"
+
+
+def parse_screen(display_text: str, power_text: str) -> str:
+    """`on`/`off` only when display and power agree, else `unknown`."""
+    display = _agreed(
+        _DISPLAY_STATES.get(value.lower(), "unknown")
+        for value in _DISPLAY_RE.findall(display_text)
+    )
+    power = _agreed(
+        _POWER_STATES.get(value.lower(), "unknown")
+        for value in _POWER_RE.findall(power_text)
+    )
+    if display == power and display != "unknown":
+        return display
+    return "unknown"
+
+
+def _unique_bool(pattern: re.Pattern[str], text: str) -> bool | None:
+    values = {value.lower() for value in pattern.findall(text)}
+    if len(values) != 1:
+        return None
+    return values.pop() == "true"
+
+
+def parse_lockout(text: str) -> str:
+    """`none`, `timer` or `unknown` from the SystemUI lock-screen state.
+
+    A LockPatternUtils deadline is elapsed-realtime milliseconds; any positive
+    value means the device is counting down, zero means no lockout. Some builds
+    expose a boolean instead, and some expose neither.
+    """
+    deadlines = [int(value) for value in _LOCKOUT_DEADLINE_RE.findall(text)]
+    if deadlines:
+        if any(value > 0 for value in deadlines):
+            return "timer"
+        if all(value == 0 for value in deadlines):
+            return "none"
+        return "unknown"
+    flagged = _unique_bool(_LOCKOUT_BOOL_RE, text)
+    if flagged is True:
+        return "timer"
+    if flagged is False:
+        return "none"
+    return "unknown"
+
+
+def parse_systemui(text: str) -> dict[str, str]:
+    showing = _unique_bool(_KEYGUARD_RE, text)
+    visible = _unique_bool(_BOUNCER_RE, text)
+    return {
+        "keyguard": "unknown" if showing is None else ("showing" if showing else "dismissed"),
+        "bouncer": "unknown" if visible is None else ("visible" if visible else "hidden"),
+        "lockout": parse_lockout(text),
+    }
+
+
+def parse_stay_on(text: str) -> str:
+    value = text.strip()
+    if not value.isdigit():
+        return "unknown"
+    mask = int(value)
+    if mask == 0:
+        return "none"
+    if mask & ~7:
+        return "unknown"
+    return "|".join(name for bit, name in _STAY_ON_BITS if mask & bit)
+
+
+def _unquote(value: str) -> str:
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1].strip()
+    return value
+
+
+def resolve_pin_source(
+    env: Mapping[str, str] | None = None,
+    default_secrets: str = DEFAULT_SECRETS,
+) -> str | None:
+    """`env`, `file` or None. The PIN value never leaves this function."""
+    env = os.environ if env is None else env
+    if env.get("PHONE_PIN", "").strip():
+        return "env"
+    path = env.get("PHONE_SECRETS", "").strip() or default_secrets
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                key, sep, value = line.partition("=")
+                if sep and key.strip() == "PHONE_PIN" and _unquote(value):
+                    return "file"
+    except OSError:
+        return None
+    return None
+
+
+def _read_with_retry(
+    adb: Adb,
+    serial: str,
+    argv: tuple[str, ...],
+    complete: Callable[[str], bool],
+) -> str:
+    """Read one dump, retrying once when the expected marker is absent.
+
+    A busy phone can close the pipe mid-dump. A second read costs one round
+    trip; a third would only delay the honest `unknown`.
+    """
+    text = adb.shell(serial, *argv)
+    if not complete(text):
+        text = adb.shell(serial, *argv)
+    return text
+
+
+def collect(
+    adb: Adb, device: Device, env: Mapping[str, str] | None = None
+) -> dict[str, object]:
+    serial = device.serial
+    display = _read_with_retry(
+        adb, serial, ("dumpsys", "display"), lambda text: bool(_DISPLAY_RE.search(text))
+    )
+    power = _read_with_retry(
+        adb, serial, ("dumpsys", "power"), lambda text: bool(_POWER_RE.search(text))
+    )
+    systemui = _read_with_retry(
+        adb,
+        serial,
+        ("dumpsys", "activity", "service", "com.android.systemui"),
+        lambda text: bool(_KEYGUARD_RE.search(text) and _BOUNCER_RE.search(text)),
+    )
+    stay_on = adb.shell(serial, "settings", "get", "global", "stay_on_while_plugged_in")
+
+    lock_screen = parse_systemui(systemui)
+    return {
+        "serial": serial,
+        "transport": device.transport,
+        "screen": parse_screen(display, power),
+        "keyguard": lock_screen["keyguard"],
+        "bouncer": lock_screen["bouncer"],
+        "lockout": lock_screen["lockout"],
+        "stay_on": parse_stay_on(stay_on),
+        "pin_source": resolve_pin_source(env),
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="phone-state",
+        description=(
+            "Print one JSON object describing the selected phone's display, "
+            "keyguard, bouncer, lockout, stay-on setting and PIN source. "
+            "Anything the device does not expose is reported as unknown; the "
+            "PIN itself is never printed."
+        ),
+    )
+    parser.add_argument(
+        "--serial",
+        metavar="SERIAL",
+        help="adb serial to use (default: $ANDROID_SERIAL, else the only attached phone)",
+    )
+    parser.add_argument(
+        "--adb",
+        metavar="PATH",
+        default="adb",
+        help="adb executable to run (default: adb)",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    adb = Adb(args.adb)
+    requested = args.serial or os.environ.get("ANDROID_SERIAL") or None
+    try:
+        device = choose(parse_devices(adb.devices()), requested)
+    except AdbError as exc:
+        print(f"phone-state: {exc}", file=sys.stderr)
+        return 3
+    except SelectionError as exc:
+        print(f"phone-state: {exc}", file=sys.stderr)
+        print(describe(exc.devices), file=sys.stderr)
+        return 3
+
+    state = collect(adb, device)
+    print(json.dumps(state, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

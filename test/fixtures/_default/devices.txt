@@ -1,0 +1,2 @@
+List of devices attached
+R58M12345AB            device usb:1-1 product:beyond1ltexx model:SM_G973F device:beyond1 transport_id:1

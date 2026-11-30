@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""A fake `adb` driven by fixture files; it needs no device and no Android SDK.
+
+Tests put this file first on PATH (or pass it through `phone-state --adb`) and
+point FAKE_ADB_DIR at a directory containing:
+
+    devices.txt    the literal output of `adb devices -l`
+    display.txt    `dumpsys display`
+    power.txt      `dumpsys power`
+    systemui.txt   `dumpsys activity service com.android.systemui`
+    stay_on.txt    `settings get global stay_on_while_plugged_in`
+
+Every invocation appends its argv as one JSON array per line to
+$FAKE_ADB_LOG (default: $FAKE_ADB_DIR/calls.log), which is what the PIN-leak
+tests inspect.
+
+Unsupported commands fail loudly instead of returning empty output: a typo in
+the product must not look like a device that answered.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+FIXTURES = {
+    ("dumpsys", "display"): "display.txt",
+    ("dumpsys", "power"): "power.txt",
+    ("dumpsys", "activity", "service", "com.android.systemui"): "systemui.txt",
+    ("settings", "get", "global", "stay_on_while_plugged_in"): "stay_on.txt",
+}
+
+
+def die(message: str, code: int = 1) -> None:
+    print(f"fake-adb: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as exc:
+        die(f"fixture {path} is unreadable: {exc}")
+
+
+def serials(devices_text: str) -> set[str]:
+    found: set[str] = set()
+    for line in devices_text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("*") or line == "List of devices attached":
+            continue
+        found.add(line.split()[0])
+    return found
+
+
+def main(argv: list[str]) -> int:
+    fixture_dir = os.environ.get("FAKE_ADB_DIR")
+    if not fixture_dir:
+        die("FAKE_ADB_DIR is not set", 2)
+    root = Path(fixture_dir)
+    log_path = Path(os.environ.get("FAKE_ADB_LOG") or root / "calls.log")
+    with log_path.open("a", encoding="utf-8") as log:
+        log.write(json.dumps(argv) + "\n")
+
+    if argv in (["devices"], ["devices", "-l"]):
+        sys.stdout.write(read_text(root / "devices.txt"))
+        return 0
+
+    if len(argv) < 3 or argv[0] != "-s":
+        die(f"unsupported invocation: {argv}")
+
+    serial, rest = argv[1], argv[2:]
+    devices_text = read_text(root / "devices.txt")
+    if serial not in serials(devices_text):
+        die(f"device {serial!r} not found", 1)
+
+    if not rest or rest[0] != "shell":
+        die(f"unsupported invocation: {argv}")
+
+    command = tuple(rest[1:])
+    if command == ("whoami",):
+        print("shell")
+        return 0
+
+    fixture = FIXTURES.get(command)
+    if fixture is None:
+        die(f"no fixture for: {' '.join(command)}")
+    sys.stdout.write(read_text(root / fixture))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
