@@ -185,6 +185,28 @@ class Adb:
     def devices(self) -> str:
         return self.run(["devices", "-l"])
 
+    def attached(self, serial: str) -> bool:
+        """True when adb already has a live transport for this serial."""
+        try:
+            return self.run(["-s", serial, "get-state"]).strip() == "device"
+        except AdbError:
+            return False
+
+    def connect(self, serial: str) -> bool:
+        """Ask the adb server to reach a TCP serial again.
+
+        `adb connect` exits 0 even when the directory is not listening
+        ("failed to connect"), so the reply decides. Only TCP serials are
+        reconnected; USB is enumerated by the server itself.
+        """
+        try:
+            reply = self.run(["connect", serial])
+        except AdbError:
+            return False
+        return reply.startswith("connected to") or reply.startswith(
+            "already connected to"
+        )
+
     def shell(self, serial: str, *argv: str) -> str:
         """Run one shell command, returning "" when adb fails.
 

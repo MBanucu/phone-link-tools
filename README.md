@@ -374,6 +374,11 @@ failing three checks later.
 with an unresponsive package manager is not ready. `--timeout` defaults to
 180 seconds; a timeout exits `1` and reports the last state it saw.
 
+A reboot drops a TCP transport, and adb does not re-establish it by itself, so
+the wait runs `adb connect <serial>` whenever the serial stops answering
+(`--verbose` logs `reconnected …`). USB serials are left alone: the adb server
+re-enumerates them.
+
 ```bash
 phone-reboot --yes
 phone-reboot --yes --unlock --stay-on usb

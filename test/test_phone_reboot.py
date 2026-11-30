@@ -146,6 +146,51 @@ class RebootTests(PhoneStateCase):
             (self.fixtures / "stay_on.txt").read_text(encoding="utf-8"), "7\n"
         )
 
+    def test_a_tcp_serial_is_reconnected_while_waiting_for_boot(self) -> None:
+        # The phone under test is attached over TCP only, and the reboot drops
+        # the transport. adb does not reconnect it by itself, so the wait has
+        # to do it; otherwise a phone that booted fine is reported missing.
+        self.fixture("tcp_device")
+        self.write_fixture("tcp_drops_after_reboot", "1\n")
+        self.write_fixture("reboot_boot_completed.txt", "1\n")
+        result = self.run_reboot(
+            "--yes",
+            "--serial",
+            "192.0.2.9:5555",
+            "--timeout",
+            "5",
+            "--json",
+            env=self.env(PHONE_TOOLS_POLL_INTERVAL="0.01"),
+        )
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["boot_completed"])
+        reboot_at = next(
+            index
+            for index, call in enumerate(result.calls)
+            if "reboot" in " ".join(call)
+        )
+        connect_at = next(
+            index
+            for index, call in enumerate(result.calls)
+            if call[:1] == ["connect"]
+        )
+        self.assertLess(reboot_at, connect_at)
+        self.assertIn(["connect", "192.0.2.9:5555"], result.calls)
+
+    def test_a_usb_serial_is_not_reconnected(self) -> None:
+        self.write_fixture("reboot_boot_completed.txt", "1\n")
+        result = self.run_reboot(
+            "--yes",
+            "--timeout",
+            "5",
+            "--json",
+            env=self.env(PHONE_TOOLS_POLL_INTERVAL="0.01"),
+        )
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertEqual(
+            [call for call in result.calls if call[:1] == ["connect"]], []
+        )
+
     def test_missing_pin_with_unlock_does_not_reboot(self) -> None:
         result = self.run_reboot("--yes", "--unlock", stdin="")
         self.assertEqual(result.code, 5)
