@@ -13,6 +13,12 @@ DokeOS autostart toggler.
 - `unlock.sh` — the legacy bash unlock helper (folded into `phone-unlock` by a
   later change).
 
+## Device work
+
+Read [`AGENTS.md`](AGENTS.md) before touching a phone: `phone-prepare --json
+--stay-on` first, stop on a non-zero exit, the PIN never on a command line, and
+`unknown` is not success. It is the contract the phone projects point at.
+
 ## Install
 
 ```bash
