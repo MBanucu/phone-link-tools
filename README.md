@@ -520,3 +520,8 @@ adb shell dumpsys user | grep -m1 'State:'   # RUNNING_LOCKED
 # ... inspect whatever is supposed to run while locked ...
 phone-unlock
 ```
+
+## License
+
+phone-tools is licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE) for
+the full text of the GNU General Public License version 3.
