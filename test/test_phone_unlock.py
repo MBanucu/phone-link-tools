@@ -1,0 +1,278 @@
+"""End-to-end tests for phone-unlock against the fake adb.
+
+The fake keyguard accepts the PIN in `correct_pin.txt`, copies
+`bouncer_systemui.txt` when `wm dismiss-keyguard` arrives and can switch to
+`lockout_systemui.txt` after a wrong entry. Every recorded adb argv is checked
+for the PIN; it travels only on stdin, so it must never be there.
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+from phone_tools import __version__
+from phone_tools.unlock import build_parser
+from test.harness import ROOT, PhoneStateCase
+
+PIN = "918273"
+WRONG = "000111"
+
+
+class UnlockFlowTests(PhoneStateCase):
+    def test_keyguard_dismissed_is_success_and_types_nothing(self) -> None:
+        result = self.run_unlock("--json", env=self.env(PHONE_PIN=PIN))
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "serial": "R58M12345AB",
+                "action": "already",
+                "attempts": 0,
+                "screen": "on",
+                "keyguard": "dismissed",
+                "bouncer": "hidden",
+                "lockout": "none",
+                "pin_source": "env",
+            },
+        )
+        self.assertEqual(self.pin_entries(result), [])
+        self.assert_pin_absent(PIN, result)
+
+    def test_screen_off_is_woken_then_unlocked_with_one_entry(self) -> None:
+        self.fixture("screen_off_locked")
+        self.pin(PIN)
+        result = self.run_unlock("--json", env=self.env(PHONE_PIN=PIN))
+        self.assertEqual(result.code, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["action"], "unlocked")
+        self.assertEqual(payload["attempts"], 1)
+        self.assertEqual(payload["screen"], "on")
+        self.assertEqual(payload["keyguard"], "dismissed")
+        self.assertEqual(len(self.pin_entries(result)), 1)
+        self.assertTrue(
+            any(
+                "KEYCODE_WAKEUP" in argument
+                for call in result.calls
+                for argument in call
+            )
+        )
+        self.assert_pin_absent(PIN, result)
+
+    def test_bouncer_visible_gets_one_entry_then_success(self) -> None:
+        self.fixture("bouncer_visible")
+        self.pin(PIN)
+        result = self.run_unlock("--json", env=self.env(PHONE_PIN=PIN))
+        self.assertEqual(result.code, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["action"], "unlocked")
+        self.assertEqual(payload["attempts"], 1)
+        self.assertEqual(payload["keyguard"], "dismissed")
+        self.assertEqual(payload["bouncer"], "hidden")
+        self.assertEqual(len(self.pin_entries(result)), 1)
+        self.assert_pin_absent(PIN, result)
+
+    def test_wrong_then_right_within_the_cap(self) -> None:
+        self.fixture("bouncer_visible")
+        self.pin(PIN)
+        self.write_fixture("reject_first")
+        result = self.run_unlock(
+            "--json", "--attempts", "2", env=self.env(PHONE_PIN=PIN)
+        )
+        self.assertEqual(result.code, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["action"], "unlocked")
+        self.assertEqual(payload["attempts"], 2)
+        self.assertEqual(len(self.pin_entries(result)), 2)
+        self.assert_pin_absent(PIN, result)
+
+    def test_wrong_twice_exits_1_after_exactly_two_entries(self) -> None:
+        self.fixture("bouncer_visible")
+        self.pin(PIN)
+        result = self.run_unlock("--json", env=self.env(PHONE_PIN=WRONG))
+        self.assertEqual(result.code, 1)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["action"], "locked")
+        self.assertEqual(payload["attempts"], 2)
+        self.assertEqual(payload["keyguard"], "showing")
+        self.assertEqual(len(self.pin_entries(result)), 2)
+        self.assert_pin_absent(WRONG, result)
+        self.assert_pin_absent(PIN, result)
+
+    def test_attempts_are_capped_at_five(self) -> None:
+        self.fixture("bouncer_visible")
+        self.pin(PIN)
+        result = self.run_unlock(
+            "--json", "--attempts", "9", env=self.env(PHONE_PIN=WRONG)
+        )
+        self.assertEqual(result.code, 1)
+        self.assertEqual(json.loads(result.stdout)["attempts"], 5)
+        self.assertEqual(len(self.pin_entries(result)), 5)
+        self.assert_pin_absent(WRONG, result)
+
+
+class LockoutTests(PhoneStateCase):
+    def test_lockout_before_the_attempt_exits_4_with_no_entry(self) -> None:
+        self.fixture("lockout_timer")
+        self.pin(PIN)
+        result = self.run_unlock("--json", env=self.env(PHONE_PIN=PIN))
+        self.assertEqual(result.code, 4)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["action"], "lockout")
+        self.assertEqual(payload["attempts"], 0)
+        self.assertEqual(payload["lockout"], "timer")
+        self.assertEqual(self.pin_entries(result), [])
+        self.assertFalse(
+            any(
+                "KEYCODE_WAKEUP" in argument
+                for call in result.calls
+                for argument in call
+            )
+        )
+        self.assert_pin_absent(PIN, result)
+
+    def test_lockout_after_the_first_wrong_attempt_stops_at_one_entry(self) -> None:
+        self.fixture("lockout_after_wrong")
+        self.pin(PIN)
+        result = self.run_unlock(
+            "--json", "--attempts", "5", env=self.env(PHONE_PIN=WRONG)
+        )
+        self.assertEqual(result.code, 4)
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["action"], "lockout")
+        self.assertEqual(payload["attempts"], 1)
+        self.assertEqual(payload["lockout"], "timer")
+        self.assertEqual(len(self.pin_entries(result)), 1)
+        self.assert_pin_absent(WRONG, result)
+
+
+class PinSourceTests(PhoneStateCase):
+    def test_missing_secrets_file_exits_5_and_names_the_file(self) -> None:
+        result = self.run_unlock()
+        self.assertEqual(result.code, 5)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(str(self.tmp / "no-such-secrets"), result.stderr)
+        self.assertIn("$PHONE_PIN", result.stderr)
+        self.assertIn("--pin-file", result.stderr)
+        self.assertIn("PHONE_PIN=", result.stderr)
+        self.assertEqual(self.pin_entries(result), [])
+        self.assertNotIn("sudo", result.stderr)
+
+    def test_pin_file_option_works(self) -> None:
+        self.fixture("bouncer_visible")
+        secrets = self.tmp / "secrets"
+        secrets.write_text(f"PHONE_PIN={PIN}\n", encoding="utf-8")
+        self.pin(PIN)
+        result = self.run_unlock(
+            "--json", "--pin-file", str(secrets), env=self.env()
+        )
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["pin_source"], "file")
+        self.assertEqual(len(self.pin_entries(result)), 1)
+        self.assert_pin_absent(PIN, result)
+
+    def test_phone_secrets_environment_is_the_default_file(self) -> None:
+        self.fixture("bouncer_visible")
+        secrets = self.tmp / "secrets"
+        secrets.write_text(f"PHONE_PIN={PIN}\n", encoding="utf-8")
+        self.pin(PIN)
+        result = self.run_unlock(
+            "--json", env=self.env(PHONE_SECRETS=str(secrets))
+        )
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["pin_source"], "file")
+        self.assertEqual(len(self.pin_entries(result)), 1)
+        self.assert_pin_absent(PIN, result)
+
+    def test_phone_pin_wins_over_the_file(self) -> None:
+        self.fixture("bouncer_visible")
+        secrets = self.tmp / "secrets"
+        secrets.write_text("PHONE_PIN=555444\n", encoding="utf-8")
+        self.pin(PIN)
+        result = self.run_unlock(
+            "--json",
+            "--pin-file",
+            str(secrets),
+            env=self.env(PHONE_PIN=PIN),
+        )
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["pin_source"], "env")
+        self.assertEqual(len(self.pin_entries(result)), 1)
+        self.assert_pin_absent(PIN, result)
+        self.assert_pin_absent("555444", result)
+
+
+class UnlockContractTests(PhoneStateCase):
+    def test_pin_is_never_logged_even_verbose_and_json(self) -> None:
+        self.fixture("screen_off_locked")
+        self.pin(PIN)
+        result = self.run_unlock(
+            "--json", "--verbose", env=self.env(PHONE_PIN=PIN)
+        )
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertIn("attempt 1/2", result.stderr)
+        self.assert_pin_absent(PIN, result)
+        self.assertNotIn("input text " + PIN, json.dumps(result.calls))
+        for entry in self.pin_entries(result):
+            self.assertNotIn(PIN, json.dumps(entry))
+
+    def test_human_output_reports_the_attempts(self) -> None:
+        self.fixture("bouncer_visible")
+        self.pin(PIN)
+        result = self.run_unlock(env=self.env(PHONE_PIN=PIN))
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertEqual(
+            result.stdout, "phone-unlock: R58M12345AB unlocked after 1 attempt\n"
+        )
+        self.assertEqual(result.stderr, "")
+        self.assert_pin_absent(PIN, result)
+
+    def test_no_pin_option_is_rejected(self) -> None:
+        result = self.run_unlock("--pin", PIN, env=self.env())
+        self.assertEqual(result.code, 2)
+        self.assertNotIn("--pin", build_parser()._option_string_actions)
+        help_result = self.run_unlock("--help")
+        self.assertEqual(help_result.code, 0)
+        self.assertIn("--pin-file", help_result.stdout)
+        self.assertNotIn("--pin ", help_result.stdout)
+
+    def test_zero_attempts_is_a_usage_error(self) -> None:
+        result = self.run_unlock("--attempts", "0", env=self.env(PHONE_PIN=PIN))
+        self.assertEqual(result.code, 2)
+        self.assertEqual(self.pin_entries(result), [])
+
+    def test_no_device_exits_3_before_reading_a_pin(self) -> None:
+        self.fixture("no_device")
+        result = self.run_unlock(env=self.env())
+        self.assertEqual(result.code, 3)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("no adb device is attached and ready", result.stderr)
+        self.assertNotIn("no usable PIN", result.stderr)
+
+    def test_ambiguous_devices_exit_3(self) -> None:
+        self.fixture("two_devices")
+        result = self.run_unlock(env=self.env(PHONE_PIN=PIN))
+        self.assertEqual(result.code, 3)
+        self.assertIn("2 different devices", result.stderr)
+
+    def test_package_source_has_no_sudo_escalation(self) -> None:
+        offenders = [
+            str(path.relative_to(ROOT))
+            for path in (ROOT / "phone_tools").rglob("*.py")
+            if "sudo" in path.read_text(encoding="utf-8")
+        ]
+        self.assertEqual(offenders, [])
+
+    def test_version_comes_from_the_package(self) -> None:
+        result = self.run_unlock("--version")
+        self.assertEqual(result.code, 0)
+        self.assertEqual(result.stdout, f"phone-unlock {__version__}\n")
+        self.assertEqual(result.stderr, "")
+
+    def test_pyproject_wires_the_unlock_script(self) -> None:
+        text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('phone-unlock = "phone_tools.unlock:main"', text)
+
+
+if __name__ == "__main__":
+    unittest.main()

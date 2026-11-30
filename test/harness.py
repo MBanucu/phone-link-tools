@@ -86,7 +86,9 @@ class PhoneStateCase(unittest.TestCase):
                 "PYTHONHOME",
             )
         }
-        env["PATH"] = f"{FAKE_ADB_DIR}{os.pathsep}{os.environ.get('PATH', '')}"
+        # No system PATH: only the fake adb and the python3 the fake's shebang
+        # needs. If a test ever reaches for a real adb it is not there.
+        env["PATH"] = f"{FAKE_ADB_DIR}{os.pathsep}{self.bare_path()}"
         env["FAKE_ADB_DIR"] = str(self.fixtures)
         env["FAKE_ADB_LOG"] = str(self.log)
         env["PHONE_SECRETS"] = str(self.tmp / "no-such-secrets")
@@ -94,16 +96,56 @@ class PhoneStateCase(unittest.TestCase):
         env.update({key: str(value) for key, value in overrides.items()})
         return env
 
-    def run_state(self, *args: str, env: dict[str, str] | None = None) -> Result:
+    def run_module(
+        self,
+        module: str,
+        *args: str,
+        env: dict[str, str] | None = None,
+        stdin: str | None = None,
+    ) -> Result:
         proc = subprocess.run(
-            [sys.executable, "-m", "phone_tools.state", *args],
+            [sys.executable, "-m", module, *args],
             cwd=ROOT,
             env=env if env is not None else self.env(),
+            input=stdin,
             capture_output=True,
             text=True,
             timeout=60,
         )
         return Result(proc.returncode, proc.stdout, proc.stderr, self.calls())
+
+    def run_state(self, *args: str, env: dict[str, str] | None = None) -> Result:
+        return self.run_module("phone_tools.state", *args, env=env)
+
+    def run_wake(self, *args: str, env: dict[str, str] | None = None) -> Result:
+        return self.run_module("phone_tools.wake", *args, env=env)
+
+    def run_unlock(self, *args: str, env: dict[str, str] | None = None) -> Result:
+        return self.run_module("phone_tools.unlock", *args, env=env)
+
+    def write_fixture(self, name: str, text: str = "") -> None:
+        (self.fixtures / name).write_text(text, encoding="utf-8")
+
+    def pin(self, value: str) -> None:
+        """Tell the fake keyguard which PIN is correct (never seen by argv)."""
+        self.write_fixture("correct_pin.txt", f"{value}\n")
+
+    def pin_entries(self, result: Result) -> list[list[str]]:
+        """Every adb call whose script contains `input text`."""
+        return [
+            call
+            for call in result.calls
+            if any("input text" in argument for argument in call)
+        ]
+
+    def assert_pin_absent(self, pin: str, result: Result) -> None:
+        """The PIN must never reach stdout, stderr or any recorded adb argv."""
+        self.assertNotIn(pin, result.stdout)
+        self.assertNotIn(pin, result.stderr)
+        if self.log.exists():
+            self.assertNotIn(pin, self.log.read_text(encoding="utf-8"))
+        for call in result.calls:
+            self.assertNotIn(pin, json.dumps(call))
 
     def calls(self) -> list[list[str]]:
         if not self.log.exists():

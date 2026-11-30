@@ -153,12 +153,13 @@ class Adb:
         self.executable = executable
         self.timeout = timeout
 
-    def run(self, argv: list[str]) -> str:
+    def run(self, argv: list[str], stdin: str | None = None) -> str:
         try:
             proc = subprocess.run(
                 [self.executable, *argv],
                 capture_output=True,
                 text=True,
+                input=stdin,
                 timeout=self.timeout,
             )
         except FileNotFoundError:
@@ -191,3 +192,14 @@ class Adb:
             return self.run(["-s", serial, "shell", *argv])
         except AdbError:
             return ""
+
+    def shell_script(
+        self, serial: str, script: str, stdin: str | None = None
+    ) -> str:
+        """Run a shell script on the device, optionally feeding its stdin.
+
+        The script travels as one argument, so the remote shell owns the
+        quoting. `stdin` is for values that must not appear in any argv (the
+        PIN): the local adb call only ever sees the script text.
+        """
+        return self.run(["-s", serial, "shell", script], stdin=stdin)

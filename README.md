@@ -5,10 +5,12 @@ scripts needed to test anything before the first unlock.
 
 - `autotoggle/` — accessibility service that drives DokeOS's per-app
   *Auto Start Management* list.
-- `phone_tools/` — `phone-state`, the stdlib-only Python package that reports
-  the selected phone's screen, keyguard, lockout, stay-on and PIN source.
+- `phone_tools/` — the stdlib-only Python package: `phone-state` reports the
+  selected phone, `phone-wake` turns the panel on, and `phone-unlock` clears
+  the keyguard with a bounded, lockout-aware PIN entry.
 - `reboot.sh` — restart the phone and wait until it is really back.
-- `unlock.sh` — clear the keyguard with the PIN.
+- `unlock.sh` — the legacy bash unlock helper (folded into `phone-unlock` by a
+  later change).
 
 ## `phone-state`
 
@@ -50,6 +52,80 @@ phone-state --serial 192.168.77.232:5555
 phone-state --version
 ```
 
+## `phone-wake`
+
+`phone-wake` turns the panel on with `KEYCODE_WAKEUP` and nothing else. The
+power key is a toggle on this device — a retry with it can switch the panel
+back off — so `KEYCODE_POWER` does not appear in the package at all. An
+already-on panel is success and sends no key.
+
+When the panel is off, one `adb shell` runs the retry loop **on the phone**:
+`KEYCODE_WAKEUP`, then `dumpsys display` and `dumpsys power` must both report
+`Display State=ON` and `mWakefulness=Awake`. There is no host-side sleeping
+between attempts.
+
+```bash
+phone-wake                 # human text
+phone-wake --json          # {"serial":...,"screen":"on","action":"woke"}
+phone-wake --serial 192.168.77.232:5555
+```
+
+| option | meaning |
+| --- | --- |
+| `--serial SERIAL` | adb serial (default: `$ANDROID_SERIAL`, else the only attached phone) |
+| `--adb PATH` | adb executable (default: `adb`) |
+| `--json` | one JSON object instead of human text |
+| `--verbose` | log the states and decisions on stderr |
+| `--version` | print the package version |
+
+Exit `0` means the panel is on (woken now or already on); `1` means it stayed
+off; `2` is usage; `3` is no or ambiguous device.
+
+## `phone-unlock`
+
+`phone-unlock` resolves the device and PIN first, then reads the state. An
+already-dismissed keyguard is success and the bouncer is never touched: no
+`input text` is sent. Otherwise it wakes the panel, raises the PIN bouncer with
+`wm dismiss-keyguard`, types the PIN **once**, polls the keyguard on the phone,
+and re-reads the full state to verify.
+
+```bash
+PHONE_PIN=1234 phone-unlock
+phone-unlock --pin-file ~/.phone-secrets --json
+phone-unlock --attempts 3 --verbose
+```
+
+| option | meaning |
+| --- | --- |
+| `--serial SERIAL` | adb serial (default: `$ANDROID_SERIAL`, else the only attached phone) |
+| `--adb PATH` | adb executable (default: `adb`) |
+| `--pin-file PATH` | secrets file with a `PHONE_PIN=` line (default: `$PHONE_SECRETS`, else `/etc/nixos/phone-socks-secrets`) |
+| `--attempts N` | PIN entries to allow, default 2, capped at 5 |
+| `--json` | one JSON object instead of human text |
+| `--verbose` | log the states and decisions on stderr |
+| `--version` | print the package version |
+
+There is deliberately **no `--pin`**: the PIN comes from `$PHONE_PIN` or a
+secrets file, never from the command line. The value is piped to the remote
+shell's `read` on stdin and passed to `input text` there, so it is absent from
+every adb argv, from `ps` on the host, from stdout, from stderr and from
+`--verbose`. The tool never calls `sudo`; an unreadable secrets file is one
+actionable message naming the file and the two ways to provide the PIN.
+
+After a wrong entry the state is read again. If it reports a lockout, the run
+stops immediately with exit 4 instead of spending the remaining attempts.
+Repeating the command cannot build a wrong-PIN loop, because every run starts
+with a fresh lockout read.
+
+| exit | meaning |
+| --- | --- |
+| `0` | unlocked, or already unlocked |
+| `1` | still locked after the allowed attempts |
+| `2` | usage error |
+| `3` | no or ambiguous device |
+| `4` | lockout; the PIN was not typed again |
+| `5` | no usable PIN source |
+
 ### Field shapes to confirm on the real device
 
 The fake-adb fixtures encode the AOSP shapes the parser targets, but these are
@@ -77,7 +153,10 @@ python3 -m unittest discover -s test -t .
 
 The fake records every invocation to `calls.log`; the tests assert the exact
 JSON line for each fixture and that a `$PHONE_PIN` never appears in argv,
-stdout or stderr.
+stdout or stderr. The wake and unlock cases drive the same fake through a
+state change (panel off, bouncer raised, wrong PIN, lockout), and count the
+recorded `input text` scripts so an extra or missing PIN entry fails. The
+suite runs with a `PATH` that contains the fake adb but no real one.
 
 
 ## Why the toggler exists
@@ -172,12 +251,13 @@ so callers never race the old adbd:
 PHONE_SERIAL=<serial> ./reboot.sh
 ```
 
-`unlock.sh` clears the keyguard; it never stores the PIN:
+The legacy `unlock.sh` clears the keyguard; it never stores the PIN. New code
+should use `phone-unlock`, which does not accept the PIN as an argument:
 
 ```bash
-PHONE_PIN=1234 ./unlock.sh          # unlock now
-./unlock.sh --pin 1234 --wait       # wait for boot first, then unlock
-./unlock.sh --check                 # print the state, change nothing
+PHONE_PIN=1234 ./unlock.sh          # legacy helper
+phone-unlock                        # the shared tool, PIN from env or file
+phone-unlock --pin-file ~/.phone-secrets --json
 ```
 
 A typical pre-unlock check, remembering that the phone is the laptop's only
@@ -188,7 +268,7 @@ uplink and has to be unlocked again at the end of it:
 sleep 30
 adb shell dumpsys user | grep -m1 'State:'   # RUNNING_LOCKED
 # ... inspect whatever is supposed to run while locked ...
-./unlock.sh --pin 1234
+phone-unlock
 ```
 
 ## Caveats

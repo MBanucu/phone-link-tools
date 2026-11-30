@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A fake `adb` driven by fixture files; it needs no device and no Android SDK.
 
-Tests put this file first on PATH (or pass it through `phone-state --adb`) and
-point FAKE_ADB_DIR at a directory containing:
+Tests put this file first on PATH (or pass it through `--adb`) and point
+FAKE_ADB_DIR at a directory containing:
 
     devices.txt    the literal output of `adb devices -l`
     display.txt    `dumpsys display`
@@ -14,6 +14,18 @@ Every invocation appends its argv as one JSON array per line to
 $FAKE_ADB_LOG (default: $FAKE_ADB_DIR/calls.log), which is what the PIN-leak
 tests inspect.
 
+The wake and unlock commands are simulated by rewriting those files, so a
+test can drive a state change without a phone:
+
+    correct_pin.txt      the PIN the fake keyguard accepts
+    bouncer_systemui.txt copied to systemui.txt by `wm dismiss-keyguard`
+    lockout_systemui.txt copied to systemui.txt after a wrong PIN
+    reject_first         the first PIN entry is treated as wrong
+    wake_noop            KEYCODE_WAKEUP leaves the panel off
+
+The PIN arrives on stdin, never in argv, and is only compared; it is not
+written anywhere.
+
 Unsupported commands fail loudly instead of returning empty output: a typo in
 the product must not look like a device that answered.
 """
@@ -22,6 +34,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -31,6 +45,13 @@ FIXTURES = {
     ("dumpsys", "activity", "service", "com.android.systemui"): "systemui.txt",
     ("settings", "get", "global", "stay_on_while_plugged_in"): "stay_on.txt",
 }
+
+DISPLAY_ON = re.compile(r"^[ \t]*Display State[ \t]*=[ \t]*ON\b", re.M | re.I)
+POWER_AWAKE = re.compile(r"^[ \t]*mWakefulness[ \t]*=[ \t]*Awake\b", re.M | re.I)
+KEYGUARD = re.compile(
+    r"\bmIsKeyguardShowing[ \t]*[:=][ \t]*(true|false)\b", re.I
+)
+BOUNCER = re.compile(r"\bmBouncerVisible[ \t]*[:=][ \t]*(true|false)\b", re.I)
 
 
 def die(message: str, code: int = 1) -> None:
@@ -45,6 +66,10 @@ def read_text(path: Path) -> str:
         die(f"fixture {path} is unreadable: {exc}")
 
 
+def write_text(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+
+
 def serials(devices_text: str) -> set[str]:
     found: set[str] = set()
     for line in devices_text.splitlines():
@@ -53,6 +78,85 @@ def serials(devices_text: str) -> set[str]:
             continue
         found.add(line.split()[0])
     return found
+
+
+def set_bool(text: str, pattern: re.Pattern[str], value: bool) -> str:
+    return pattern.sub(
+        lambda match: match.group(0)[: match.start(1) - match.start(0)]
+        + ("true" if value else "false")
+        + match.group(0)[match.end(1) - match.start(0) :],
+        text,
+    )
+
+
+def wake(root: Path) -> bool:
+    if not (root / "wake_noop").exists():
+        for name in ("display.txt", "power.txt"):
+            path = root / name
+            if not path.exists():
+                continue
+            text = read_text(path)
+            # Normalise the off/doze lines the product may have to wake from.
+            text = re.sub(
+                r"^([ \t]*Display State[ \t]*=[ \t]*)(?:OFF|DOZE|DOZE_SUSPEND|OFF_SUSPEND|SUSPEND)\b",
+                r"\g<1>ON",
+                text,
+                flags=re.M | re.I,
+            )
+            text = re.sub(
+                r"^([ \t]*mWakefulness[ \t]*=[ \t]*)(?:Asleep|Dozing|Dreaming|Quiescent)\b",
+                r"\g<1>Awake",
+                text,
+                flags=re.M | re.I,
+            )
+            write_text(path, text)
+    display = read_text(root / "display.txt")
+    power = read_text(root / "power.txt")
+    return bool(DISPLAY_ON.search(display) and POWER_AWAKE.search(power))
+
+
+def dismiss_keyguard(root: Path) -> None:
+    prepared = root / "bouncer_systemui.txt"
+    if prepared.exists():
+        shutil.copyfile(prepared, root / "systemui.txt")
+        return
+    path = root / "systemui.txt"
+    text = read_text(path)
+    if any(value.lower() == "true" for value in KEYGUARD.findall(text)):
+        write_text(path, set_bool(text, BOUNCER, True))
+
+
+def enter_pin(root: Path) -> None:
+    pin = sys.stdin.read().strip()
+    counter = root / "pin_attempts.txt"
+    try:
+        count = int(counter.read_text(encoding="utf-8").strip() or "0")
+    except (OSError, ValueError):
+        count = 0
+    count += 1
+    write_text(counter, f"{count}\n")
+
+    correct_path = root / "correct_pin.txt"
+    correct = correct_path.exists() and pin == read_text(correct_path).strip()
+    if (root / "reject_first").exists() and count == 1:
+        correct = False
+
+    if correct:
+        path = root / "systemui.txt"
+        text = read_text(path)
+        text = set_bool(text, KEYGUARD, False)
+        text = set_bool(text, BOUNCER, False)
+        write_text(path, text)
+        return
+
+    lockout = root / "lockout_systemui.txt"
+    if lockout.exists():
+        shutil.copyfile(lockout, root / "systemui.txt")
+
+
+def keyguard_dismissed(root: Path) -> bool:
+    values = {value.lower() for value in KEYGUARD.findall(read_text(root / "systemui.txt"))}
+    return values == {"false"}
 
 
 def main(argv: list[str]) -> int:
@@ -83,6 +187,23 @@ def main(argv: list[str]) -> int:
     if command == ("whoami",):
         print("shell")
         return 0
+    if command == ("wm", "dismiss-keyguard"):
+        dismiss_keyguard(root)
+        return 0
+
+    if len(command) == 1:
+        script = command[0]
+        if "KEYCODE_WAKEUP" in script:
+            on = wake(root)
+            print("ON" if on else "OFF")
+            return 0
+        if "input text" in script:
+            enter_pin(root)
+            return 0
+        if "mIsKeyguardShowing" in script:
+            dismissed = keyguard_dismissed(root)
+            print("DISMISSED" if dismissed else "SHOWING")
+            return 0
 
     fixture = FIXTURES.get(command)
     if fixture is None:

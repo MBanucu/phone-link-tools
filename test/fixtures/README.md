@@ -17,6 +17,24 @@ files it changes:
 sets `FAKE_ADB_DIR` there, and reads every argv from `calls.log` so the tests
 can prove what was (and was not) passed to adb.
 
+## Wake and unlock fixtures
+
+The fake also simulates state changes, so a case can describe a whole flow:
+
+| file | effect |
+| --- | --- |
+| `correct_pin.txt` | the PIN the fake keyguard accepts; never logged |
+| `bouncer_systemui.txt` | copied over `systemui.txt` by `wm dismiss-keyguard` |
+| `lockout_systemui.txt` | copied over `systemui.txt` after a wrong PIN |
+| `reject_first` | the first PIN entry counts as wrong |
+| `wake_noop` | `KEYCODE_WAKEUP` leaves `display.txt`/`power.txt` off |
+
+`screen_off_locked/` starts with the panel off, the keyguard showing and no
+bouncer; `lockout_after_wrong/` has the normal bouncer plus a lockout dump for
+the fake to switch to; `wake_fail/` keeps the panel off. The fake compares the
+stdin PIN with `correct_pin.txt` and records `pin_attempts.txt`, a counter
+only; it never writes the value it received.
+
 The field shapes are the AOSP ones this parser targets, narrowed to the lines
 it reads. The vendor-dependent ones (`lockout`, and the exact SystemUI keyguard
 lines) still need one recorded run on the real XPLORE 2; see the README.

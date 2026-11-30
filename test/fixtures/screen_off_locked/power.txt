@@ -1,0 +1,6 @@
+POWER MANAGER (dumpsys power)
+
+  mWakefulness=Asleep
+  mWakefulnessChanging=false
+  mIsPowered=true
+  mPlugType=2
