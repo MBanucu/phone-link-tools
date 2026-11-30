@@ -199,6 +199,20 @@ class PrepareFlowTests(PhoneStateCase):
         )
         self.assertFalse((self.tmp / "stay_on.json").exists())
 
+    def test_a_transport_failure_after_stay_on_restores_it(self) -> None:
+        # The phone's SystemUI dump made the verify round trip fail *after*
+        # stay-on had been applied. That raised AdbError, which used to leave
+        # stay_on_while_plugged_in=usb behind and drop the record.
+        self.locked_screen_off()
+        self.write_fixture("verify_fails", "")
+        result = self.run_prepare("--json", env=self.env(PHONE_PIN=PIN))
+        self.assertEqual(result.code, 3)
+        self.assertIn("verify transport failed", result.stderr)
+        self.assertEqual(
+            (self.fixtures / "stay_on.txt").read_text(encoding="utf-8"), "7\n"
+        )
+        self.assertFalse((self.tmp / "stay_on.json").exists())
+
 
 class PrepareContractTests(PhoneStateCase):
     def test_no_pin_option_and_no_pin_in_output(self) -> None:

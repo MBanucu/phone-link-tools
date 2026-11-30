@@ -31,6 +31,7 @@ test can drive a state change without a phone:
     bouncer_systemui.txt copied to systemui.txt by `wm dismiss-keyguard`
     lockout_systemui.txt copied to systemui.txt after a wrong PIN
     reject_first         the first PIN entry is treated as wrong
+    verify_fails         the keyguard-verification round trip exits 1
     wake_noop            KEYCODE_WAKEUP leaves the panel off
 
 The PIN arrives on stdin, never in argv, and is only compared; it is not
@@ -58,6 +59,18 @@ FIXTURES = {
 }
 
 STAY_ON_MASKS = {"ac": "1", "usb": "2", "wireless": "4", "true": "7"}
+
+# One argument may not be larger than the kernel's limit. A shell script that
+# copies a whole dump into a variable and passes it to `printf '%s' "$dump"`
+# hits this on a real phone (the SystemUI dump is several megabytes); a script
+# that pipes the dump into grep does not. Modelling it here is what lets the
+# suite catch the difference.
+ARG_MAX = 131072
+_LARGE_DUMPS = (
+    ("activity service com.android.systemui", "systemui.txt"),
+    ("dumpsys display", "display.txt"),
+    ("dumpsys power", "power.txt"),
+)
 
 DISPLAY_ON = re.compile(r"^[ \t]*Display State[ \t]*=[ \t]*ON\b", re.M | re.I)
 POWER_AWAKE = re.compile(r"^[ \t]*mWakefulness[ \t]*=[ \t]*Awake\b", re.M | re.I)
@@ -227,6 +240,11 @@ def main(argv: list[str]) -> int:
         die(f"unsupported invocation: {argv}")
 
     command = tuple(rest[1:])
+    if len(command) == 1 and "printf" in command[0]:
+        for needle, name in _LARGE_DUMPS:
+            path = root / name
+            if needle in command[0] and path.exists() and path.stat().st_size > ARG_MAX:
+                die("printf: Argument list too long", 1)
     if command == ("whoami",):
         print("shell")
         return 0
@@ -262,6 +280,8 @@ def main(argv: list[str]) -> int:
             enter_pin(root)
             return 0
         if "mIsKeyguardShowing" in script:
+            if (root / "verify_fails").exists():
+                die("verify transport failed", 1)
             dismissed = keyguard_dismissed(root)
             print("DISMISSED" if dismissed else "SHOWING")
             return 0

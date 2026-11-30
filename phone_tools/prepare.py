@@ -290,6 +290,10 @@ def main(argv: list[str] | None = None) -> int:
         return 5
 
     serial = device.serial
+    # Set once step 2 has changed the setting, so any later failure (a raised
+    # AdbError, a failed unlock, Ctrl-C) still writes the previous value back.
+    # `_undo`/`clear_record` are the same calls the ordinary failure path uses.
+    undo_after: tuple[str, Path] | None = None
     try:
         state = collect(adb, device)
         _log(
@@ -329,6 +333,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"phone-prepare: {exc}", file=sys.stderr)
             return 3
         _log(args.verbose, f"previous stay_on_while_plugged_in={previous}")
+        if changed and previous is not None:
+            undo_after = (previous, record)
+        else:
+            undo_after = None
 
         # Step 3: unlock with the shared bounded loop.
         outcome: Outcome = unlock(
@@ -339,6 +347,7 @@ def main(argv: list[str] | None = None) -> int:
                 _undo(adb, serial, previous, record, args.verbose)
             else:
                 clear_record(record)
+            undo_after = None
             try:
                 final = collect(adb, device)
             except AdbError:
@@ -350,8 +359,14 @@ def main(argv: list[str] | None = None) -> int:
         _emit(args, device, final, source, previous, "prepared")
         return 0
     except AdbError as exc:
+        if undo_after is not None:
+            _undo(adb, serial, undo_after[0], undo_after[1], args.verbose)
         print(f"phone-prepare: {exc}", file=sys.stderr)
         return 3
+    except KeyboardInterrupt:
+        if undo_after is not None:
+            _undo(adb, serial, undo_after[0], undo_after[1], args.verbose)
+        raise
 
 
 if __name__ == "__main__":

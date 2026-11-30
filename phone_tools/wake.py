@@ -19,13 +19,16 @@ from .state import collect
 
 # Echoes ON only when both dumps agree. The loop is deliberately on the device:
 # each host sleep would be a second adb process and a place for timing to drift.
+# Both dumps are piped straight into grep: `dumpsys display` alone can be larger
+# than one argument may be, and `printf '%s' "$dump"` fails with "Argument list
+# too long" once it is.
 WAKE_SCRIPT = r"""
 for i in 1 2 3 4 5 6 7 8 9 10; do
   input keyevent KEYCODE_WAKEUP >/dev/null 2>&1
-  display=$(dumpsys display 2>/dev/null)
-  power=$(dumpsys power 2>/dev/null)
-  if printf '%s\n' "$display" | grep -Eq '^[[:space:]]*Display State[[:space:]]*=[[:space:]]*ON' &&
-     printf '%s\n' "$power" | grep -Eq '^[[:space:]]*mWakefulness[[:space:]]*=[[:space:]]*Awake'; then
+  if dumpsys display 2>/dev/null |
+       grep -Eq '^[[:space:]]*Display State[[:space:]]*=[[:space:]]*ON' &&
+     dumpsys power 2>/dev/null |
+       grep -Eq '^[[:space:]]*mWakefulness[[:space:]]*=[[:space:]]*Awake'; then
     echo ON
     exit 0
   fi
