@@ -82,6 +82,9 @@ class PhoneStateCase(unittest.TestCase):
                 "PHONE_SECRETS",
                 "FAKE_ADB_DIR",
                 "FAKE_ADB_LOG",
+                "PHONE_TOOLS_STATE",
+                "PHONE_TOOLS_POLL_INTERVAL",
+                "XDG_STATE_HOME",
                 "PYTHONPATH",
                 "PYTHONHOME",
             )
@@ -92,6 +95,10 @@ class PhoneStateCase(unittest.TestCase):
         env["FAKE_ADB_DIR"] = str(self.fixtures)
         env["FAKE_ADB_LOG"] = str(self.log)
         env["PHONE_SECRETS"] = str(self.tmp / "no-such-secrets")
+        # The stay-on record is per test: a prepare in one case must never
+        # make --restore succeed in another, and the developer's real record
+        # is left alone.
+        env["PHONE_TOOLS_STATE"] = str(self.tmp / "stay_on.json")
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env.update({key: str(value) for key, value in overrides.items()})
         return env
@@ -122,6 +129,43 @@ class PhoneStateCase(unittest.TestCase):
 
     def run_unlock(self, *args: str, env: dict[str, str] | None = None) -> Result:
         return self.run_module("phone_tools.unlock", *args, env=env)
+
+    def run_prepare(
+        self,
+        *args: str,
+        env: dict[str, str] | None = None,
+        stdin: str | None = None,
+    ) -> Result:
+        return self.run_module(
+            "phone_tools.prepare", *args, env=env, stdin=stdin
+        )
+
+    def run_reboot(
+        self,
+        *args: str,
+        env: dict[str, str] | None = None,
+        stdin: str | None = None,
+    ) -> Result:
+        return self.run_module(
+            "phone_tools.reboot", *args, env=env, stdin=stdin
+        )
+
+    def mutating_calls(self, result: Result) -> list[list[str]]:
+        """adb calls that could change the phone, not just read its state."""
+        markers = (
+            "KEYCODE_WAKEUP",
+            "svc power stayon",
+            "settings put",
+            "settings delete",
+            "wm dismiss-keyguard",
+            "input text",
+            "reboot",
+        )
+        return [
+            call
+            for call in result.calls
+            if any(marker in " ".join(call) for marker in markers)
+        ]
 
     def write_fixture(self, name: str, text: str = "") -> None:
         (self.fixtures / name).write_text(text, encoding="utf-8")

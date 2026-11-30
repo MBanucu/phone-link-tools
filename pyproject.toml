@@ -16,6 +16,8 @@ dependencies = []
 phone-state = "phone_tools.state:main"
 phone-wake = "phone_tools.wake:main"
 phone-unlock = "phone_tools.unlock:main"
+phone-prepare = "phone_tools.prepare:main"
+phone-reboot = "phone_tools.reboot:main"
 
 [tool.setuptools]
 packages = ["phone_tools"]

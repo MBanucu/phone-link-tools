@@ -4,11 +4,21 @@
 Tests put this file first on PATH (or pass it through `--adb`) and point
 FAKE_ADB_DIR at a directory containing:
 
-    devices.txt    the literal output of `adb devices -l`
-    display.txt    `dumpsys display`
-    power.txt      `dumpsys power`
-    systemui.txt   `dumpsys activity service com.android.systemui`
-    stay_on.txt    `settings get global stay_on_while_plugged_in`
+    devices.txt            the literal output of `adb devices -l`
+    display.txt            `dumpsys display`
+    power.txt              `dumpsys power`
+    systemui.txt           `dumpsys activity service com.android.systemui`
+    stay_on.txt            `settings get global stay_on_while_plugged_in`
+    boot_completed.txt     `getprop sys.boot_completed`
+
+`svc power stayon MODE` rewrites stay_on.txt to the matching bitmask, and
+`settings put/delete global stay_on_while_plugged_in` rewrites it verbatim, so
+restore tests see the setting they wrote.
+
+`reboot` sets boot_completed.txt from `reboot_boot_completed.txt` (default
+`0`) and marks the fixture directory as rebooting. `pm path android` then
+fails until `pm_ready_after.txt` polls have happened (default `0`, i.e. ready
+immediately): that is how the wait/retry path is driven without a phone.
 
 Every invocation appends its argv as one JSON array per line to
 $FAKE_ADB_LOG (default: $FAKE_ADB_DIR/calls.log), which is what the PIN-leak
@@ -44,7 +54,10 @@ FIXTURES = {
     ("dumpsys", "power"): "power.txt",
     ("dumpsys", "activity", "service", "com.android.systemui"): "systemui.txt",
     ("settings", "get", "global", "stay_on_while_plugged_in"): "stay_on.txt",
+    ("getprop", "sys.boot_completed"): "boot_completed.txt",
 }
+
+STAY_ON_MASKS = {"ac": "1", "usb": "2", "wireless": "4", "true": "7"}
 
 DISPLAY_ON = re.compile(r"^[ \t]*Display State[ \t]*=[ \t]*ON\b", re.M | re.I)
 POWER_AWAKE = re.compile(r"^[ \t]*mWakefulness[ \t]*=[ \t]*Awake\b", re.M | re.I)
@@ -159,6 +172,32 @@ def keyguard_dismissed(root: Path) -> bool:
     return values == {"false"}
 
 
+def reboot(root: Path) -> None:
+    """Start the fake boot: boot_completed drops, the PM starts counting."""
+    prepared = root / "reboot_boot_completed.txt"
+    text = read_text(prepared) if prepared.exists() else "0\n"
+    write_text(root / "boot_completed.txt", text)
+    write_text(root / "pm_polls.txt", "0\n")
+    (root / "rebooted").touch()
+
+
+def pm_ready(root: Path) -> bool:
+    if not (root / "rebooted").exists():
+        return True
+    counter = root / "pm_polls.txt"
+    try:
+        count = int(read_text(counter).strip() or "0") + 1
+    except ValueError:
+        die(f"fixture {counter} is not a counter")
+    write_text(counter, f"{count}\n")
+    threshold_path = root / "pm_ready_after.txt"
+    try:
+        threshold = int(read_text(threshold_path).strip()) if threshold_path.exists() else 0
+    except ValueError:
+        die(f"fixture {threshold_path} is not a number")
+    return count >= threshold
+
+
 def main(argv: list[str]) -> int:
     fixture_dir = os.environ.get("FAKE_ADB_DIR")
     if not fixture_dir:
@@ -180,6 +219,10 @@ def main(argv: list[str]) -> int:
     if serial not in serials(devices_text):
         die(f"device {serial!r} not found", 1)
 
+    if rest == ["reboot"]:
+        reboot(root)
+        return 0
+
     if not rest or rest[0] != "shell":
         die(f"unsupported invocation: {argv}")
 
@@ -189,6 +232,24 @@ def main(argv: list[str]) -> int:
         return 0
     if command == ("wm", "dismiss-keyguard"):
         dismiss_keyguard(root)
+        return 0
+    if command[:3] == ("svc", "power", "stayon"):
+        if len(command) != 4 or command[3] not in STAY_ON_MASKS:
+            die(f"unsupported stay-on mode: {command[3:]}")
+        write_text(root / "stay_on.txt", STAY_ON_MASKS[command[3]] + "\n")
+        return 0
+    if command[:4] == ("settings", "put", "global", "stay_on_while_plugged_in"):
+        if len(command) != 5:
+            die(f"unsupported settings put: {command}")
+        write_text(root / "stay_on.txt", command[4] + "\n")
+        return 0
+    if command == ("settings", "delete", "global", "stay_on_while_plugged_in"):
+        write_text(root / "stay_on.txt", "null\n")
+        return 0
+    if command == ("pm", "path", "android"):
+        if not pm_ready(root):
+            die("package manager is not ready yet", 1)
+        print("package:/system/framework/framework-res.apk")
         return 0
 
     if len(command) == 1:

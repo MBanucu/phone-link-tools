@@ -12,6 +12,7 @@ files it changes:
 | `power.txt` | `dumpsys power` |
 | `systemui.txt` | `dumpsys activity service com.android.systemui` |
 | `stay_on.txt` | `settings get global stay_on_while_plugged_in` |
+| `boot_completed.txt` | `getprop sys.boot_completed` |
 
 `test/harness.py` copies `_default` and the case into a temporary directory,
 sets `FAKE_ADB_DIR` there, and reads every argv from `calls.log` so the tests
@@ -28,6 +29,14 @@ The fake also simulates state changes, so a case can describe a whole flow:
 | `lockout_systemui.txt` | copied over `systemui.txt` after a wrong PIN |
 | `reject_first` | the first PIN entry counts as wrong |
 | `wake_noop` | `KEYCODE_WAKEUP` leaves `display.txt`/`power.txt` off |
+| `reboot_boot_completed.txt` | `boot_completed.txt` after `adb reboot` (default `0`) |
+| `pm_ready_after.txt` | `pm path android` fails until this many polls (default `0`) |
+
+`svc power stayon usb|ac|wireless` rewrites `stay_on.txt` to the matching
+bitmask, and `settings put/delete global stay_on_while_plugged_in` rewrites it
+verbatim, so a prepare/restore test can assert the exact value that came back.
+The stay-on record itself is not a fixture: the harness points
+`$PHONE_TOOLS_STATE` at a per-test file.
 
 `screen_off_locked/` starts with the panel off, the keyguard showing and no
 bouncer; `lockout_after_wrong/` has the normal bouncer plus a lockout dump for
