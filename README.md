@@ -1,5 +1,7 @@
 # phone-tools
 
+![A terminal showing nix run github:MBanucu/phone-tools -- --version printing phone-state 0.1.3, then the same command's phone-state JSON with the serial redacted: transport usb, screen on, keyguard dismissed, bouncer hidden, lockout unknown, stay_on unknown, pin_source null](docs/images/phone-state.png)
+
 The Android-side toolkit shared by the phone projects: five stdlib-only
 commands that report one phone's state, wake it, clear the keyguard, prepare it
 for a device suite, and wait for a reboot.
