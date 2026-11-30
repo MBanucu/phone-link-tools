@@ -1,0 +1,2 @@
+List of devices attached
+192.0.2.9:5555         device product:beyond1ltexx model:SM_G973F device:beyond1 transport_id:3

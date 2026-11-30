@@ -204,7 +204,14 @@ def wait_for_boot(
     boot_raw = "unknown"
     last_boot: str | None = None
     last_pm: bool | None = None
+    # A reboot drops a TCP transport and adb does not bring it back by itself;
+    # USB is re-enumerated by the server. Without this the wait polls a dead
+    # serial until the timeout and reports a phone that booted fine as missing.
+    tcp = ":" in serial
     while True:
+        if tcp and not adb.attached(serial):
+            if adb.connect(serial):
+                _log(verbose, f"reconnected {serial}")
         boot_raw = adb.shell(serial, "getprop", "sys.boot_completed").strip()
         if not boot_raw:
             boot_raw = "unknown"
