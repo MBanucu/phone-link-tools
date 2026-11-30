@@ -1,0 +1,153 @@
+name: release
+
+# Publishes phone-tools to PyPI from a v* tag. The tag is the version and
+# phone_tools/VERSION is the only version source: a tag that disagrees with the
+# file is refused before anything is built or uploaded.
+#
+# Authentication is PyPI trusted publishing: the `publish` job asks for an OIDC
+# token (`permissions: id-token: write`) and runs in the `pypi` environment.
+# There is no API token in this repository. Configure the pending publisher on
+# PyPI with:
+#
+#   owner:        MBanucu
+#   repository:   phone-tools
+#   workflow:     release.yml
+#   environment:  pypi
+#
+# The repository is still MBanucu/phone-link-tools today and will be renamed to
+# MBanucu/phone-tools. PyPI checks the repository name in the OIDC claim, so the
+# pending publisher must name MBanucu/phone-tools, and the first release has to
+# wait until the rename has happened. Until then this workflow will fail at the
+# upload step, not before.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, for example v0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Two runs for the same tag must queue, and a newer run must never cancel one
+# that is halfway through an upload.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: build and verify the distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A dispatch with a tag input builds that tag, not main.
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The version lives in phone_tools/VERSION, not in the tag or in
+      # pyproject.toml. A tag that disagrees would publish a package whose
+      # version is not the one it was tagged with.
+      - name: The tag matches phone_tools/VERSION
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            v*) ;;
+            *)
+              echo "tag $TAG is not a vX.Y.Z release tag" >&2
+              exit 1
+              ;;
+          esac
+          want="${TAG#v}"
+          got=$(tr -d '[:space:]' < phone_tools/VERSION)
+          if [ "$want" != "$got" ]; then
+            echo "tag $TAG but phone_tools/VERSION is $got" >&2
+            exit 1
+          fi
+          echo "VERSION=$got" >> "$GITHUB_ENV"
+          echo "publishing $got"
+
+      - name: Unit tests
+        run: python -m unittest discover -s test -t . -v
+
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade build
+          python -m build
+
+      # The wheel is what pip installs by default. Install that file in a
+      # directory with no checkout to fall back on, then run every console
+      # script from the installed package and check the version it reports.
+      - name: Install the wheel and run all five commands
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/venv-wheel"
+          python -m venv "$venv"
+          "$venv/bin/pip" install --quiet dist/*.whl
+          cd "$RUNNER_TEMP"
+          for cmd in phone-state phone-wake phone-unlock phone-prepare phone-reboot; do
+            out=$("$venv/bin/$cmd" --version)
+            if [ "$out" != "$cmd $VERSION" ]; then
+              echo "$cmd --version printed '$out', expected '$cmd $VERSION'" >&2
+              exit 1
+            fi
+            echo "$out"
+          done
+          "$venv/bin/phone-state" --help >/dev/null
+          installed=$("$venv/bin/python" -c \
+            'import importlib.metadata as m; print(m.version("phone-tools"))')
+          if [ "$installed" != "$VERSION" ]; then
+            echo "the wheel metadata says $installed, the tag says $VERSION" >&2
+            exit 1
+          fi
+
+      # An sdist that cannot build is not a release. Install it into its own
+      # clean venv, away from the checkout, and repeat the command checks.
+      - name: Install the sdist and run all five commands
+        run: |
+          set -euo pipefail
+          venv="$RUNNER_TEMP/venv-sdist"
+          python -m venv "$venv"
+          "$venv/bin/pip" install --quiet dist/*.tar.gz
+          cd "$RUNNER_TEMP"
+          for cmd in phone-state phone-wake phone-unlock phone-prepare phone-reboot; do
+            out=$("$venv/bin/$cmd" --version)
+            if [ "$out" != "$cmd $VERSION" ]; then
+              echo "$cmd --version printed '$out', expected '$cmd $VERSION'" >&2
+              exit 1
+            fi
+            echo "$out"
+          done
+          "$venv/bin/phone-prepare" --help >/dev/null
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

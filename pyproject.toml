@@ -22,5 +22,11 @@ phone-reboot = "phone_tools.reboot:main"
 [tool.setuptools]
 packages = ["phone_tools"]
 
+# The VERSION file ships inside the package so the installed console scripts
+# and the checkout both read the same value. pyproject.toml, the flake and the
+# release workflow read that one file; none of them repeats the number.
+[tool.setuptools.package-data]
+phone_tools = ["VERSION"]
+
 [tool.setuptools.dynamic]
-version = {attr = "phone_tools.__version__"}
+version = {file = "phone_tools/VERSION"}

@@ -1,17 +1,147 @@
-# phone-link-tools
+# phone-tools
 
-Tooling for the Android side of phone-link: the autostart toggler, and the two
-scripts needed to test anything before the first unlock.
+The Android-side toolkit shared by the phone projects: five stdlib-only
+commands that report one phone's state, wake it, clear the keyguard, prepare it
+for a device suite, and wait for a reboot. The same repository also carries the
+DokeOS autostart toggler.
 
+- `phone_tools/` — the Python package and the five console scripts:
+  `phone-state`, `phone-wake`, `phone-unlock`, `phone-prepare`, `phone-reboot`.
 - `autotoggle/` — accessibility service that drives DokeOS's per-app
   *Auto Start Management* list.
-- `phone_tools/` — the stdlib-only Python package: `phone-state` reports the
-  selected phone, `phone-wake` turns the panel on, `phone-unlock` clears the
-  keyguard with a bounded, lockout-aware PIN entry, `phone-prepare` is the one
-  preflight a suite calls, and `phone-reboot` waits for a usable boot.
 - `reboot.sh` — the legacy restart helper (superseded by `phone-reboot`).
 - `unlock.sh` — the legacy bash unlock helper (folded into `phone-unlock` by a
   later change).
+
+## Install
+
+```bash
+pip install phone-tools                     # PyPI, all five commands
+nix run github:MBanucu/phone-tools           # phone-state on the attached phone
+nix run github:MBanucu/phone-tools -- --version
+```
+
+From a checkout, with no build step and no third-party dependency:
+
+```bash
+git clone https://github.com/MBanucu/phone-tools.git
+cd phone-tools
+pip install -e .
+phone-prepare --json
+```
+
+The repository is currently `MBanucu/phone-link-tools` and is being renamed to
+`MBanucu/phone-tools`; until that lands, use `phone-link-tools` in both URLs.
+
+The Nix flake exposes `packages.<system>.phone-tools` for `x86_64-linux` and
+`aarch64-linux`, with `default` pointing at it, and a `devShell` that puts the
+package, `python3` and `adb` on `PATH`. It reads the same version as pip:
+
+```bash
+nix build .#phone-tools
+nix develop
+nix run .# -- --version
+```
+
+`phone_tools/VERSION` is the single version source. `pyproject.toml`, the flake
+and `.github/workflows/release.yml` all read that one file; bump it once and
+the tag must match it. Every command prints `<command> <version>` for
+`--version`.
+
+## CLI contract
+
+All five commands share one device-selection rule, one PIN rule and one set of
+exit codes, so a suite can branch on the code instead of parsing prose.
+
+| command | contract |
+| --- | --- |
+| `phone-state` | one JSON object describing the selected phone; never changes it |
+| `phone-wake` | `KEYCODE_WAKEUP`, verified from display and power state; idempotent |
+| `phone-unlock` | wake if needed, type the PIN, verify; bounded attempts, lockout-aware |
+| `phone-prepare` | wake, `stay-on usb`, unlock, print the prepared state; one call per suite |
+| `phone-reboot` | reboot, wait for `sys.boot_completed` and the package manager, optionally unlock |
+
+Every command accepts `--serial`, `--adb PATH` and `--version`. The four
+commands with human output also accept `--json` and `--verbose`;
+`phone-state` always prints one JSON object and has neither flag. `--pin-file`
+and `--attempts` are accepted by the commands that can type a PIN. `--json`
+writes exactly **one compact JSON object on stdout, one line, with no prose**;
+diagnostics go to stderr.
+
+### JSON shape
+
+The fields are stable and snake_case. `unknown` is a real value for a field the
+device does not expose (and `pin_source` is `null`); it is never a guess.
+
+| command | keys and example |
+| --- | --- |
+| `phone-state` | `{"serial":"R58M12345AB","transport":"usb","screen":"on","keyguard":"dismissed","bouncer":"hidden","lockout":"none","stay_on":"usb","pin_source":"file"}` |
+| `phone-wake` | `{"serial":"R58M12345AB","screen":"on","action":"woke"}` — `action` is `woke`, `already` or `failed` |
+| `phone-unlock` | `{"serial":"R58M12345AB","action":"unlocked","attempts":1,"screen":"on","keyguard":"dismissed","bouncer":"hidden","lockout":"none","pin_source":"file"}` |
+| `phone-prepare` | `{"serial":"R58M12345AB","transport":"usb","screen":"on","keyguard":"dismissed","stay_on":"usb","pin_source":"env"}` |
+| `phone-reboot` | `{"serial":"R58M12345AB","transport":"usb","boot_completed":true,"pm_ready":true,"screen":"on","keyguard":"dismissed","stay_on":"usb","pin_source":"env"}` |
+
+`phone-prepare --restore --json` prints `{"serial":...,"restored":true,"stay_on":...}`
+instead of the prepared state. The PIN itself never appears in any object.
+
+### Exit codes
+
+| exit | meaning |
+| --- | --- |
+| `0` | done, or already in the requested state |
+| `1` | the device was reachable but the goal was not reached: the panel would not wake, the keyguard stayed locked, or the reboot wait timed out |
+| `2` | usage error, including a missing `--yes` on a non-TTY and `--restore` with no record |
+| `3` | no device, an ambiguous device, a requested serial that is not attached, adb could not run, or the state could not be read (`phone-prepare` also when the stay-on setting cannot be read) |
+| `4` | lockout; the PIN was not typed again |
+| `5` | no usable PIN source; `phone-reboot` exits 5 before rebooting |
+
+Which commands use which: `phone-state` uses `0`, `2`, `3`; `phone-wake` uses
+`0`, `1`, `2`, `3`; `phone-unlock`, `phone-prepare` and `phone-reboot` use all
+six.
+
+### Device selection, and the two transports
+
+`--serial` > `$ANDROID_SERIAL` > exactly one attached phone. USB and TCP entries
+with the same `model`/`device` fingerprint are treated as **one phone**, which
+is normal here: the same handset is often attached over USB and wireless adb at
+the same time. The USB transport is chosen even when the requested serial was
+the TCP one, and the same rule applies after `phone-reboot` reconnects it.
+
+Two different phones, no usable device, a requested serial that is not attached,
+or the same fingerprint twice with no USB entry is exit `3`, with the
+`adb devices -l` list on stderr. The tool never guesses and never picks the
+first line `adb` printed.
+
+### PIN resolution, and never on the command line
+
+The PIN is resolved in this order:
+
+1. `$PHONE_PIN` when it is non-empty;
+2. `--pin-file PATH`;
+3. `$PHONE_SECRETS`;
+4. `/etc/nixos/phone-socks-secrets`.
+
+There is deliberately **no `--pin`**. A PIN in `argv` is visible in `ps` and
+shell history, so the value is read here, piped on stdin to the remote shell's
+`read`, and passed to `input text` on the phone. It is absent from every adb
+`argv`, from stdout, stderr and `--verbose`; `phone-state` only reports the
+source as `env`, `file` or `null`.
+
+If `$PHONE_SECRETS` points at a readable copy — for example
+`~/.config/phone-tools/phone-socks-secrets`, a symlink to
+`~/MEGA/unimportant files/phone-socks-secrets` — the tool needs no `sudo`. It
+never calls `sudo` itself: an unreadable file is one message naming the file and
+the two ways to provide the PIN, then exit `5`.
+
+### Attempts and lockout
+
+`--attempts` defaults to `2` and is capped at `5`. An already-dismissed keyguard
+is success and sends no `input text`. After a wrong entry the full state is read
+again; if it reports a lockout the run stops immediately with exit `4` instead
+of spending the remaining attempts. Every invocation starts with a fresh
+lockout read, so repeating the command cannot build a wrong-PIN loop. A build
+that exposes no lockout field reports `unknown`, which is not treated as
+`none`; the state read and the post-attempt recheck are what bound the damage.
 
 ## `phone-state`
 
@@ -33,23 +163,20 @@ JSON object and exits 0:
 | `pin_source` | `env` if `$PHONE_PIN` is set, else `file` if `$PHONE_SECRETS` has a `PHONE_PIN=` line, else `null` |
 
 `unknown` is a real answer: a field the device does not expose prints
-`unknown` (and `pin_source` prints `null`), never a guess. The PIN itself is
-never read into the output, never printed, and never passed to `adb`;
+`unknown` (and `pin_source` prints `null`), never a guess. The vocabularies are
+`screen`: `on`/`off`/`unknown`; `keyguard`: `showing`/`dismissed`/`unknown`;
+`bouncer`: `visible`/`hidden`/`unknown`; `lockout`: `none`/`timer`/`unknown`;
+`stay_on`: `none`, `ac`, `usb`, `wireless`, combinations such as `ac|usb`, or
+`unknown`; `pin_source`: `env`/`file`/`null`. The PIN itself is never read into
+the output, never printed, and never passed to `adb` as an argument;
 `pin_source` only says where a PIN *could* come from.
 
-### Device selection
-
-`--serial` > `$ANDROID_SERIAL` > exactly one device. USB and TCP entries with
-the same `model`/`device` fingerprint are one phone, and the USB transport is
-chosen even when the requested serial was the TCP one. Two different phones,
-no usable device, or a requested serial that is not attached is exit 3, with
-the `adb devices -l` list on stderr. A phone that is attached twice under the
-same fingerprint but only over TCP is also exit 3 rather than a coin flip.
+### Usage
 
 ```bash
-pip install -e .
 phone-state
 phone-state --serial 192.168.77.232:5555
+phone-state --adb ~/Android/Sdk/platform-tools/adb
 phone-state --version
 ```
 
@@ -186,8 +313,8 @@ phone-prepare --stay-on none          # leave the setting alone
 phone-prepare --restore               # put the recorded value back
 ```
 
-`--json` prints exactly one line with the same field values `phone-state`
-reports (and never the PIN):
+`--json` prints exactly one line with the subset of `phone-state` fields that
+the prepare contract promises (and never the PIN):
 
 ```json
 {"serial":"R58M12345AB","transport":"usb","screen":"on","keyguard":"dismissed","stay_on":"usb","pin_source":"env"}
@@ -271,7 +398,8 @@ once instead.
 | `--verbose` | log the states and decisions on stderr (never the PIN) |
 | `--version` | print the package version |
 
-`--json` includes the `phone-state` fields plus the two wait signals:
+`--json` includes the subset of `phone-state` fields that the reboot contract
+promises plus the two wait signals:
 
 ```json
 {"serial":"R58M12345AB","transport":"usb","boot_completed":true,"pm_ready":true,"screen":"on","keyguard":"dismissed","stay_on":"usb","pin_source":"env"}
@@ -286,6 +414,45 @@ once instead.
 | `4` | lockout during `--unlock` |
 | `5` | no usable PIN source for `--unlock`; nothing was rebooted |
 
+
+## Observed device facts
+
+These are the measurements the implementation is built around, taken on the
+reference XPLORE 2. They are not tunables; changing them changes the commands.
+
+- **`POWER` is a toggle.** On an awake phone `KEYCODE_POWER` turns the panel
+  **off**, so pressing it again is not an idempotent wake. `KEYCODE_WAKEUP` is
+  the repeatable wake: it works from off and is harmless when already on.
+  `phone-wake` uses `KEYCODE_WAKEUP` only, and `KEYCODE_POWER` does not appear
+  in the package at all.
+- **The bouncer is `FLAG_SECURE`.** A screenshot or `screencap` of the PIN
+  screen is black, so unlock cannot be verified from pixels. Verification is
+  system state: `mIsKeyguardShowing` / `mBouncerVisible` in the SystemUI dump,
+  with the display and power state. The tool never OCRs and never screenshots.
+- **`dumpsys activity` is slower and keyguard-only.** The
+  `dumpsys activity service com.android.systemui` dump that carries the
+  keyguard and bouncer fields costs noticeably more than `dumpsys display` or
+  `dumpsys power`, and it says nothing about whether the panel is on. A state
+  snapshot reads it once; the wake retry loop on the phone uses only the cheap
+  display and power reads.
+- **`svc power stayon` overwrites the setting.** It is not additive, so
+  `phone-prepare` records the previous value of
+  `stay_on_while_plugged_in` and `--restore` writes it back.
+- **Lockout fields vary by build.** `mLockoutAttemptDeadline` (elapsed
+  realtime milliseconds, `> 0` means counting down), a boolean lockout field,
+  or neither. `unknown` is reported when the build exposes none; it is not
+  rounded down to `none`.
+
+## Out of scope
+
+- Finding, pairing or keeping the adb connection. That is `adb-harness`; this
+  tool starts from a transport that is already attached and returns exit `3`
+  when it cannot pick exactly one.
+- `phone-cmd` and the Termux command channel. That is `termux-adb-bridge`; no
+  Termux app is required here.
+- Generating, storing, rotating or validating secrets. The PIN is read from
+  `$PHONE_PIN` or a secrets file and never written anywhere.
+- Driving anything past the keyguard. There is no app UI automation here.
 
 ## Why the toggler exists
 

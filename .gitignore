@@ -3,3 +3,5 @@ autotoggle/build/
 __pycache__/
 *.egg-info/
 .venv/
+/dist/
+/build/
