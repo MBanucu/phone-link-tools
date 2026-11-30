@@ -2,13 +2,14 @@
 
 The Android-side toolkit shared by the phone projects: five stdlib-only
 commands that report one phone's state, wake it, clear the keyguard, prepare it
-for a device suite, and wait for a reboot. The same repository also carries the
-DokeOS autostart toggler.
+for a device suite, and wait for a reboot.
 
 - `phone_tools/` — the Python package and the five console scripts:
   `phone-state`, `phone-wake`, `phone-unlock`, `phone-prepare`, `phone-reboot`.
-- `autotoggle/` — accessibility service that drives DokeOS's per-app
-  *Auto Start Management* list.
+
+The DokeOS autostart toggler is not here: it is
+[`MBanucu/blackview-autostart`](https://github.com/MBanucu/blackview-autostart),
+which publishes the AAR and the `autostart-allow.sh` CLI.
 
 ## Device work
 
@@ -459,86 +460,27 @@ reference XPLORE 2. They are not tunables; changing them changes the commands.
   `$PHONE_PIN` or a secrets file and never written anywhere.
 - Driving anything past the keyguard. There is no app UI automation here.
 
-## Why the toggler exists
+## DokeOS autostart
 
-DokeOS gates boot starts per package, and the list behind that gate has no
-public API. A row only takes effect for the copy of the app that was installed
-when the row was written, so after every install the row has to go **off and
-back on** and the app has to be opened once. Doing that by hand is slow and
-misses things; this service does it over accessibility instead.
+The vendor autostart list is driven by
+[`MBanucu/blackview-autostart`](https://github.com/MBanucu/blackview-autostart),
+not by this repository:
 
-## Build and install
+- the AAR `io.github.mbanucu:blackview-autostart` for an app, with
+  `requestToggle` / `MODE_TOGGLE` for the off-and-back-on re-registration a
+  reinstall requires;
+- `autostart-allow.sh` from its release for the adb path
+  (`--on`, `--off`, `--check`, `--list`; one label per invocation).
 
-The build runs on the phone under Termux (`aapt`/`d8`/`javac`/`apksigner`); it
-wants `android.jar` (in `./android.jar` or `$HOME/android-sdk/platforms/*/`) and
-the debug keystore:
+The DokeOS details live there too: the list activity
+(`com.blackview.systemmanager/...AutoStartMainActivity`), how a row is paired
+with its switch, and the rule that rows are per package, so reinstalling an app
+means toggling its row again.
 
-```bash
-cd ~/phone-tools/autotoggle && bash build.sh
-adb install -r build/phone-link-autotoggle.apk
-```
-
-**Installing resets the accessibility grant.** Re-enable it afterwards, or the
-service binds nothing and every command silently does nothing:
-
-```bash
-adb shell settings put secure enabled_accessibility_services \
-    org.phonelink.autotoggle/org.phonelink.autotoggle.ToggleService
-adb shell settings put secure accessibility_enabled 1
-adb shell dumpsys accessibility | grep -m1 'Bound services'
-```
-
-The same grant is cleared on every reboot; `wireless-adb-keeper` puts it back
-from its boot-time `ensure` step.
-
-## Command interface
-
-Both commands go to the receiver `org.phonelink.autotoggle/.Command`.
-
-**Toggle rows** (labels separated by `;`, matched against the list's own
-labels):
-
-```bash
-adb shell "am broadcast -n org.phonelink.autotoggle/.Command \
-    -a org.phonelink.autotoggle.TOGGLE --es labels 'Phone link proxy;Termux:Boot'"
-```
-
-For each label the service drives the switch off and back on, then launches the
-app once and returns to the list. A run ends with a summary in logcat.
-
-**List rows** — useful to discover the exact labels and their state:
-
-```bash
-adb shell "am broadcast -n org.phonelink.autotoggle/.Command \
-    -a org.phonelink.autotoggle.LIST"
-```
-
-Results are logged under the tag `ATOGGLE`:
-
-```bash
-adb logcat -s ATOGGLE
-# ROW on  Phone link proxy
-# ROW off Termux:GUI
-# rows=103
-# Phone link proxy end=on
-# summary=9/9 re-registered, 9 opened
-# done in 11813 ms
-```
-
-Failures are reported per label: `=not found`, `=no switch`,
-`=tap ignored (stale entry?)`.
-
-## How it finds a row
-
-The vendor draws each row as a label and a `Switch` with nothing tying them
-together, so a text search misses rows that are plainly on screen. The service
-pairs them by vertical overlap instead.
-
-Every label found by a full scan is remembered with the page it was on
-(`SharedPreferences` named `pages`), so a repeat run jumps straight there and
-only falls back to scanning when the hint is stale. Waits poll the switch state
-instead of sleeping, and a switch sitting at the screen edge is brought fully
-into view with a half-page nudge.
+This repository used to carry a second toggler at `autotoggle/` (package
+`org.phonelink.autotoggle`). It has been removed. A phone that still has it
+installed should uninstall it; its accessibility grant points at an app that is
+no longer built or updated.
 
 ## Boot workflow
 
@@ -575,11 +517,3 @@ adb shell dumpsys user | grep -m1 'State:'   # RUNNING_LOCKED
 # ... inspect whatever is supposed to run while locked ...
 phone-unlock
 ```
-
-## Caveats
-
-- Vendor specific: the list activity
-  (`com.blackview.systemmanager/com.freeme.freemanager.autoboot.AutoStartMainActivity`)
-  and the switch layout are Blackview/DokeOS details.
-- Labels must match what the list prints — use `LIST` rather than guessing.
-- Rows are per package: reinstalling an app means toggling its row again.
