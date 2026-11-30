@@ -26,6 +26,25 @@ class DeviceSelectionTests(PhoneStateCase):
         result = self.run_state("--serial", "192.168.77.232:5555")
         self.assert_state(result, state())
 
+    def test_two_tcp_transports_of_one_phone_need_a_serial(self) -> None:
+        self.fixture("two_tcp_same_phone")
+        result = self.run_state()
+        self.assertEqual(result.code, 3)
+        self.assertIn("none of them is USB", result.stderr)
+
+    def test_serial_option_picks_one_of_two_tcp_transports(self) -> None:
+        # The XPLORE 2 is often attached on both its pinned 5555 and the
+        # wireless-debugging port. The serial names the transport to use.
+        self.fixture("two_tcp_same_phone")
+        result = self.run_state("--serial", "192.168.77.232:5555")
+        self.assert_state(
+            result, state(serial="192.168.77.232:5555", transport="tcp")
+        )
+        other = self.run_state("--serial", "192.168.77.232:34067")
+        self.assert_state(
+            other, state(serial="192.168.77.232:34067", transport="tcp")
+        )
+
     def test_android_serial_selects_one_of_two_devices(self) -> None:
         self.fixture("two_devices")
         result = self.run_state(env=self.env(ANDROID_SERIAL="192.168.1.50:5555"))

@@ -1,0 +1,3 @@
+List of devices attached
+192.168.77.232:34067   device product:beyond1ltexx model:SM_G973F device:beyond1 transport_id:3
+192.168.77.232:5555    device product:beyond1ltexx model:SM_G973F device:beyond1 transport_id:4
