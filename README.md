@@ -470,7 +470,8 @@ not by this repository:
   `requestToggle` / `MODE_TOGGLE` for the off-and-back-on re-registration a
   reinstall requires;
 - `autostart-allow.sh` from its release for the adb path
-  (`--on`, `--off`, `--check`, `--list`; one label per invocation).
+  (`--on`, `--toggle`, `--off`, `--check`, `--list`; one label per
+  invocation). `--toggle` is the off-and-back-on step a reinstall needs.
 
 The DokeOS details live there too: the list activity
 (`com.blackview.systemmanager/...AutoStartMainActivity`), how a row is paired
