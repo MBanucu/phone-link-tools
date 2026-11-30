@@ -34,6 +34,7 @@
             meta = {
               description = "Device-state helpers for an adb-attached Android phone";
               homepage = "https://github.com/MBanucu/phone-tools";
+              license = lib.licenses.gpl3Plus;
               mainProgram = "phone-state";
             };
           };
