@@ -114,7 +114,9 @@ def choose(devices: list[Device], requested: str | None = None) -> Device:
     """Return the one usable device, or raise SelectionError.
 
     `requested` comes from --serial or $ANDROID_SERIAL. It names a phone, not a
-    transport: if that phone is also attached over USB, the USB entry wins.
+    transport: if that phone is also attached over USB, the USB entry wins. When
+    it has several TCP transports and no USB, the requested transport is used;
+    it is the only thing left to disambiguate.
     """
     usable = [device for device in devices if device.state == "device"]
     if requested:
@@ -126,6 +128,8 @@ def choose(devices: list[Device], requested: str | None = None) -> Device:
         same_phone = [
             device for device in usable if identity(device) == identity(match)
         ]
+        if not any(device.transport == "usb" for device in same_phone):
+            return match
         return _prefer_usb(same_phone, devices)
 
     if not usable:
