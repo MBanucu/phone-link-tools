@@ -14,15 +14,36 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import dataclass
 
 from . import __version__
-from .adb import Adb, AdbError, SelectionError, choose, describe, parse_devices
+from .adb import (
+    Adb,
+    AdbError,
+    Device,
+    SelectionError,
+    choose,
+    describe,
+    parse_devices,
+)
 from .secrets import load_pin
 from .state import collect
 from .wake import run_wake
 
 DEFAULT_ATTEMPTS = 2
 MAX_ATTEMPTS = 5
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """Everything a caller needs to report an unlock without re-reading prose."""
+
+    code: int
+    action: str
+    attempts: int
+    state: dict[str, object]
+    pin_source: str
+    reason: str = ""
 
 # `read` consumes the PIN from stdin; the remote shell expands it, so the local
 # adb argv only contains this script. No `input text <pin>` argv exists on the
@@ -128,50 +149,127 @@ def _log(verbose: bool, message: str) -> None:
         print(f"phone-unlock: {message}", file=sys.stderr)
 
 
+def unlock(
+    adb: Adb,
+    device: Device,
+    pin: str,
+    source: str,
+    attempts: int = DEFAULT_ATTEMPTS,
+    verbose: bool = False,
+) -> Outcome:
+    """Run the bounded unlock against an already chosen device.
+
+    This is the shared implementation: `phone-prepare` and `phone-reboot`
+    call it after their own preflight instead of reimplementing the attempt
+    loop. It never prints the PIN and never puts it in an argv.
+    """
+    serial = device.serial
+    state = collect(adb, device)
+    _log(
+        verbose,
+        f"{serial} screen={state['screen']} "
+        f"keyguard={state['keyguard']} bouncer={state['bouncer']} "
+        f"lockout={state['lockout']} pin_source={source}",
+    )
+
+    if state["keyguard"] == "dismissed":
+        return Outcome(0, "already", 0, state, source)
+    if state["lockout"] == "timer":
+        return Outcome(4, "lockout", 0, state, source)
+
+    if state["screen"] != "on":
+        _log(verbose, "panel is not on; sending KEYCODE_WAKEUP")
+        woken = run_wake(adb, serial)
+        state = collect(adb, device)
+        _log(verbose, f"woke={woken} screen={state['screen']}")
+        if not woken:
+            return Outcome(
+                1,
+                "locked",
+                0,
+                state,
+                source,
+                reason="could not wake the panel",
+            )
+
+    used = 0
+    while used < attempts:
+        if state["keyguard"] == "dismissed":
+            return Outcome(0, "already", used, state, source)
+        if state["lockout"] == "timer":
+            return Outcome(4, "lockout", used, state, source)
+
+        used += 1
+        _log(
+            verbose,
+            f"attempt {used}/{attempts}: raising the bouncer and "
+            "typing the PIN once",
+        )
+        _dismiss_keyguard(adb, serial)
+        _enter_pin(adb, serial, pin)
+        _wait_for_keyguard(adb, serial)
+
+        # Always re-read the state after an entry: it both verifies the
+        # unlock and catches a lockout before the next PIN is spent.
+        state = collect(adb, device)
+        _log(
+            verbose,
+            f"after attempt {used}: keyguard={state['keyguard']} "
+            f"bouncer={state['bouncer']} lockout={state['lockout']}",
+        )
+        if state["keyguard"] == "dismissed":
+            return Outcome(0, "unlocked", used, state, source)
+        if state["lockout"] == "timer":
+            return Outcome(4, "lockout", used, state, source)
+
+    return Outcome(1, "locked", used, state, source)
+
+
 def _report(
     args: argparse.Namespace,
     serial: str,
-    action: str,
-    attempts: int,
-    state: dict[str, object],
-    pin_source: str,
-    reason: str = "",
+    outcome: Outcome,
 ) -> None:
     if args.json:
         print(
             json.dumps(
                 {
                     "serial": serial,
-                    "action": action,
-                    "attempts": attempts,
-                    "screen": state["screen"],
-                    "keyguard": state["keyguard"],
-                    "bouncer": state["bouncer"],
-                    "lockout": state["lockout"],
-                    "pin_source": pin_source,
+                    "action": outcome.action,
+                    "attempts": outcome.attempts,
+                    "screen": outcome.state["screen"],
+                    "keyguard": outcome.state["keyguard"],
+                    "bouncer": outcome.state["bouncer"],
+                    "lockout": outcome.state["lockout"],
+                    "pin_source": outcome.pin_source,
                 },
                 separators=(",", ":"),
             )
         )
         return
 
-    if action == "already":
+    if outcome.action == "already":
         message = f"phone-unlock: {serial} already unlocked"
-    elif action == "unlocked":
-        noun = "attempt" if attempts == 1 else "attempts"
-        message = f"phone-unlock: {serial} unlocked after {attempts} {noun}"
-    elif action == "lockout":
+    elif outcome.action == "unlocked":
+        noun = "attempt" if outcome.attempts == 1 else "attempts"
+        message = (
+            f"phone-unlock: {serial} unlocked after {outcome.attempts} {noun}"
+        )
+    elif outcome.action == "lockout":
         message = (
             f"phone-unlock: {serial} locked out; refusing to type the PIN "
-            f"(lockout {state['lockout']})"
+            f"(lockout {outcome.state['lockout']})"
         )
     else:
-        noun = "attempt" if attempts == 1 else "attempts"
-        message = f"phone-unlock: {serial} still locked after {attempts} {noun}"
-        if reason:
-            message = f"{message} ({reason})"
+        noun = "attempt" if outcome.attempts == 1 else "attempts"
+        message = (
+            f"phone-unlock: {serial} still locked after {outcome.attempts} "
+            f"{noun}"
+        )
+        if outcome.reason:
+            message = f"{message} ({outcome.reason})"
 
-    if action in ("already", "unlocked"):
+    if outcome.action in ("already", "unlocked"):
         print(message)
     else:
         print(message, file=sys.stderr)
@@ -201,74 +299,9 @@ def main(argv: list[str] | None = None) -> int:
         return 5
 
     try:
-        state = collect(adb, device)
-        _log(
-            args.verbose,
-            f"{device.serial} screen={state['screen']} "
-            f"keyguard={state['keyguard']} bouncer={state['bouncer']} "
-            f"lockout={state['lockout']} pin_source={source}",
-        )
-
-        if state["keyguard"] == "dismissed":
-            _report(args, device.serial, "already", 0, state, source)
-            return 0
-        if state["lockout"] == "timer":
-            _report(args, device.serial, "lockout", 0, state, source)
-            return 4
-
-        if state["screen"] != "on":
-            _log(args.verbose, "panel is not on; sending KEYCODE_WAKEUP")
-            woken = run_wake(adb, device.serial)
-            state = collect(adb, device)
-            _log(args.verbose, f"woke={woken} screen={state['screen']}")
-            if not woken:
-                _report(
-                    args,
-                    device.serial,
-                    "locked",
-                    0,
-                    state,
-                    source,
-                    reason="could not wake the panel",
-                )
-                return 1
-
-        attempts = 0
-        while attempts < args.attempts:
-            if state["keyguard"] == "dismissed":
-                _report(args, device.serial, "already", attempts, state, source)
-                return 0
-            if state["lockout"] == "timer":
-                _report(args, device.serial, "lockout", attempts, state, source)
-                return 4
-
-            attempts += 1
-            _log(
-                args.verbose,
-                f"attempt {attempts}/{args.attempts}: raising the bouncer and "
-                "typing the PIN once",
-            )
-            _dismiss_keyguard(adb, device.serial)
-            _enter_pin(adb, device.serial, pin)
-            _wait_for_keyguard(adb, device.serial)
-
-            # Always re-read the state after an entry: it both verifies the
-            # unlock and catches a lockout before the next PIN is spent.
-            state = collect(adb, device)
-            _log(
-                args.verbose,
-                f"after attempt {attempts}: keyguard={state['keyguard']} "
-                f"bouncer={state['bouncer']} lockout={state['lockout']}",
-            )
-            if state["keyguard"] == "dismissed":
-                _report(args, device.serial, "unlocked", attempts, state, source)
-                return 0
-            if state["lockout"] == "timer":
-                _report(args, device.serial, "lockout", attempts, state, source)
-                return 4
-
-        _report(args, device.serial, "locked", attempts, state, source)
-        return 1
+        outcome = unlock(adb, device, pin, source, args.attempts, args.verbose)
+        _report(args, device.serial, outcome)
+        return outcome.code
     except AdbError as exc:
         print(f"phone-unlock: {exc}", file=sys.stderr)
         return 3
