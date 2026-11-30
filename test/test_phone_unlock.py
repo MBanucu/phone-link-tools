@@ -9,6 +9,7 @@ for the PIN; it travels only on stdin, so it must never be there.
 from __future__ import annotations
 
 import json
+import subprocess
 import unittest
 
 from phone_tools import __version__
@@ -71,6 +72,55 @@ class UnlockFlowTests(PhoneStateCase):
         self.assertEqual(payload["bouncer"], "hidden")
         self.assertEqual(len(self.pin_entries(result)), 1)
         self.assert_pin_absent(PIN, result)
+
+    def test_a_multi_megabyte_systemui_dump_still_verifies(self) -> None:
+        # The XPLORE 2's SystemUI dump is ~2.9 MB. Copying it into a shell
+        # variable and printf-ing it back execs /system/bin/printf with an
+        # argument list over the kernel limit, which used to make a successful
+        # unlock exit 3. The verify loop pipes the dump into grep instead.
+        self.fixture("screen_off_locked")
+        self.pin(PIN)
+        (self.fixtures / "bouncer_systemui.txt").unlink()
+        state = (
+            "ACTIVITY MANAGER SERVICES (dumpsys activity services)\n"
+            "KeyguardStateController:\n"
+            "  mIsKeyguardShowing: true\n"
+            "  mBouncerVisible=true\n"
+        )
+        padding = "  ServiceRecord{deadbeef u0 com.example/.Service}\n" * 40_000
+        self.write_fixture("systemui.txt", state + padding)
+        self.assertGreater(
+            (self.fixtures / "systemui.txt").stat().st_size, 131_072
+        )
+        result = self.run_unlock("--json", env=self.env(PHONE_PIN=PIN))
+        self.assertEqual(result.code, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["action"], "unlocked")
+        self.assertEqual(len(self.pin_entries(result)), 1)
+
+    def test_the_fake_rejects_the_printf_form_of_the_verify_script(self) -> None:
+        # What the old code did: one script argument that printf's the dump.
+        # This keeps the fake's ARG_MAX model honest, so the fix above cannot
+        # silently regress to a suite that passes on a small fixture only.
+        self.write_fixture(
+            "systemui.txt", "mIsKeyguardShowing: false\n" + "x" * 200_000
+        )
+        fake = str(ROOT / "test" / "fake_adb" / "adb")
+        proc = subprocess.run(
+            [
+                fake,
+                "-s",
+                "R58M12345AB",
+                "shell",
+                "state=$(dumpsys activity service com.android.systemui); "
+                "printf '%s\\n' \"$state\"",
+            ],
+            env=self.env(),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Argument list too long", proc.stderr)
 
     def test_wrong_then_right_within_the_cap(self) -> None:
         self.fixture("bouncer_visible")

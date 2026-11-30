@@ -52,10 +52,14 @@ PIN_SCRIPT = 'IFS= read -r p\ninput text "$p"\n'
 
 # Runs on the phone so a slow keyguard dismissal costs no host sleeps. A dump
 # without the marker is not a dismissal: unknown stays locked.
+# The dump goes straight into grep. Round-tripping it through a shell variable
+# and `printf` execs /system/bin/printf with the whole dump as one argument,
+# which fails with "Argument list too long" on this phone (the SystemUI dump is
+# several megabytes); grep -q also stops reading at the first match.
 VERIFY_SCRIPT = r"""
 for i in 1 2 3 4 5 6 7 8 9 10; do
-  state=$(dumpsys activity service com.android.systemui 2>/dev/null)
-  if printf '%s\n' "$state" | grep -Eq 'mIsKeyguardShowing[[:space:]]*[:=][[:space:]]*false'; then
+  if dumpsys activity service com.android.systemui 2>/dev/null |
+       grep -Eq 'mIsKeyguardShowing[[:space:]]*[:=][[:space:]]*false'; then
     echo DISMISSED
     exit 0
   fi
