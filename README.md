@@ -10,6 +10,12 @@ DokeOS autostart toggler.
 - `autotoggle/` — accessibility service that drives DokeOS's per-app
   *Auto Start Management* list.
 
+## Device work
+
+Read [`AGENTS.md`](AGENTS.md) before touching a phone: `phone-prepare --json
+--stay-on` first, stop on a non-zero exit, the PIN never on a command line, and
+`unknown` is not success. It is the contract the phone projects point at.
+
 ## Install
 
 ```bash
