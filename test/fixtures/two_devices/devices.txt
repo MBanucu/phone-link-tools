@@ -1,0 +1,3 @@
+List of devices attached
+R58M12345AB            device usb:1-1 product:beyond1ltexx model:SM_G973F device:beyond1 transport_id:1
+192.168.1.50:5555      device product:panther model:Pixel_8 device:panther transport_id:2

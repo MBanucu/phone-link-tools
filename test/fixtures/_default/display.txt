@@ -1,0 +1,5 @@
+Display Devices: size=1
+  DisplayDeviceInfo{"Built-in Screen": uniqueId="local:0", 1080 x 2400, modeId 1, defaultModeId 1}
+Display States: size=1
+  Display Id=0
+  Display State=ON

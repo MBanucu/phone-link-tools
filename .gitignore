@@ -1,2 +1,5 @@
 autotoggle/build/
 *.apk
+__pycache__/
+*.egg-info/
+.venv/

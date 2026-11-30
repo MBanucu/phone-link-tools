@@ -1,0 +1,8 @@
+ACTIVITY MANAGER SERVICES (dumpsys activity services)
+
+  ServiceRecord{2b7f1a3 u0 com.android.systemui/.SystemUIService}
+
+KeyguardStateController:
+  mIsKeyguardShowing: false
+  mBouncerVisible=false
+  mLockoutAttemptDeadline=0

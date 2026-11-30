@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the package
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+
+      - name: Prove the console script
+        run: phone-state --version
+
+      # No Android SDK is installed. Put an adb that always fails first on
+      # PATH: if any test reaches for a real device, the suite fails loudly.
+      - name: Poison any real adb
+        run: |
+          mkdir -p "$RUNNER_TEMP/no-adb"
+          printf '#!/bin/sh\necho "a real adb was called during the tests" >&2\nexit 99\n' > "$RUNNER_TEMP/no-adb/adb"
+          chmod +x "$RUNNER_TEMP/no-adb/adb"
+          echo "$RUNNER_TEMP/no-adb" >> "$GITHUB_PATH"
+
+      - name: Run the fake-adb suite
+        run: python -m unittest discover -s test -t . -v

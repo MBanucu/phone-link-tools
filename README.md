@@ -5,8 +5,80 @@ scripts needed to test anything before the first unlock.
 
 - `autotoggle/` — accessibility service that drives DokeOS's per-app
   *Auto Start Management* list.
+- `phone_tools/` — `phone-state`, the stdlib-only Python package that reports
+  the selected phone's screen, keyguard, lockout, stay-on and PIN source.
 - `reboot.sh` — restart the phone and wait until it is really back.
 - `unlock.sh` — clear the keyguard with the PIN.
+
+## `phone-state`
+
+`phone_tools/` is Python ≥3.10, standard library only, and shells out to `adb`;
+it needs no Android SDK and no third-party package. `phone-state` prints one
+JSON object and exits 0:
+
+```json
+{"serial":"R58M12345AB","transport":"usb","screen":"on","keyguard":"dismissed","bouncer":"hidden","lockout":"none","stay_on":"usb","pin_source":"file"}
+```
+
+| field | source |
+| --- | --- |
+| `serial`, `transport` | selected from `adb devices -l`; `transport` is `usb` or `tcp` |
+| `screen` | `dumpsys display`'s `Display State=` and `dumpsys power`'s `mWakefulness=`; both must agree |
+| `keyguard`, `bouncer` | one `dumpsys activity service com.android.systemui` dump: `mIsKeyguardShowing:` and `mBouncerVisible=` |
+| `lockout` | lockout fields in the same SystemUI dump; `unknown` when the build exposes none |
+| `stay_on` | `settings get global stay_on_while_plugged_in` read back as a bitmask |
+| `pin_source` | `env` if `$PHONE_PIN` is set, else `file` if `$PHONE_SECRETS` has a `PHONE_PIN=` line, else `null` |
+
+`unknown` is a real answer: a field the device does not expose prints
+`unknown` (and `pin_source` prints `null`), never a guess. The PIN itself is
+never read into the output, never printed, and never passed to `adb`;
+`pin_source` only says where a PIN *could* come from.
+
+### Device selection
+
+`--serial` > `$ANDROID_SERIAL` > exactly one device. USB and TCP entries with
+the same `model`/`device` fingerprint are one phone, and the USB transport is
+chosen even when the requested serial was the TCP one. Two different phones,
+no usable device, or a requested serial that is not attached is exit 3, with
+the `adb devices -l` list on stderr. A phone that is attached twice under the
+same fingerprint but only over TCP is also exit 3 rather than a coin flip.
+
+```bash
+pip install -e .
+phone-state
+phone-state --serial 192.168.77.232:5555
+phone-state --version
+```
+
+### Field shapes to confirm on the real device
+
+The fake-adb fixtures encode the AOSP shapes the parser targets, but these are
+vendor dependent and need one recorded XPLORE 2 run:
+
+- `lockout` — `mLockoutAttemptDeadline` / `mKeyguardLockoutDeadline` (elapsed
+  realtime milliseconds, `> 0` means counting down) or a boolean lockout field
+  in the SystemUI dump. A build that prints none reports `unknown`.
+- `keyguard`/`bouncer` — `mIsKeyguardShowing:` and `mBouncerVisible=` in
+  `dumpsys activity service com.android.systemui`. A dump missing either line
+  is read once more, then the missing field reports `unknown`.
+- `screen` — `Display State=ON|OFF` plus `mWakefulness=Awake|Asleep`. `DOZE`
+  and the suspend states count as off; anything else is `unknown`.
+- `stay_on` — a bitmask (`1` ac, `2` usb, `4` wireless); values outside `0..7`
+  report `unknown`.
+
+### Tests
+
+`test/fake_adb/adb` is an executable fake driven by the files in
+`test/fixtures/`, so the suite needs neither adb nor a phone:
+
+```bash
+python3 -m unittest discover -s test -t .
+```
+
+The fake records every invocation to `calls.log`; the tests assert the exact
+JSON line for each fixture and that a `$PHONE_PIN` never appears in argv,
+stdout or stderr.
+
 
 ## Why the toggler exists
 
