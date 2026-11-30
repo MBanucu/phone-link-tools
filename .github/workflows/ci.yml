@@ -33,8 +33,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e .
 
-      - name: Prove the console script
-        run: phone-state --version
+      - name: Prove the console scripts
+        run: |
+          phone-state --version
+          phone-wake --version
+          phone-unlock --version
 
       # No Android SDK is installed. Put an adb that always fails first on
       # PATH: if any test reaches for a real device, the suite fails loudly.
@@ -45,5 +48,5 @@ jobs:
           chmod +x "$RUNNER_TEMP/no-adb/adb"
           echo "$RUNNER_TEMP/no-adb" >> "$GITHUB_PATH"
 
-      - name: Run the fake-adb suite
+      - name: Run the fake-adb suite (state, wake, unlock)
         run: python -m unittest discover -s test -t . -v
