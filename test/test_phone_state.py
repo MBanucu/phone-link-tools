@@ -207,8 +207,13 @@ class CommandLineTests(PhoneStateCase):
     def test_pyproject_wires_script_and_dynamic_version(self) -> None:
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('dynamic = ["version"]', text)
-        self.assertIn('version = {attr = "phone_tools.__version__"}', text)
+        self.assertIn('version = {file = "phone_tools/VERSION"}', text)
         self.assertIn('phone-state = "phone_tools.state:main"', text)
+
+    def test_version_file_is_the_only_version_source(self) -> None:
+        version = (ROOT / "phone_tools" / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertEqual(version, __version__)
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
 
 
 if __name__ == "__main__":
