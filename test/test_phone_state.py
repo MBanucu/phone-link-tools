@@ -11,7 +11,7 @@ import json
 import unittest
 
 from phone_tools import __version__
-from phone_tools.state import parse_stay_on
+from phone_tools.state import parse_keyguard_delegate, parse_stay_on
 from test.harness import FAKE_ADB_DIR, ROOT, PhoneStateCase, state
 
 PIN = "918273"
@@ -130,6 +130,30 @@ class StateFieldTests(PhoneStateCase):
         ]
         self.assertEqual(len(systemui_calls), 2)
 
+    def test_avd_systemui_keyguard_comes_from_the_policy_dump(self) -> None:
+        # The API 35 AOSP SystemUI dump has mBouncerVisible but no
+        # mIsKeyguardShowing; WindowManager's KeyguardServiceDelegate has the
+        # answer. This is the shape wireless-adb-keeper's emulator tier runs.
+        self.fixture("avd_systemui")
+        result = self.run_state()
+        self.assert_state(
+            result,
+            state(keyguard="dismissed", bouncer="hidden", lockout="unknown"),
+        )
+        policy_calls = [
+            call for call in result.calls if call[-3:] == ["window", "policy"]
+        ]
+        self.assertEqual(len(policy_calls), 1)
+
+    def test_no_keyguard_source_stays_unknown(self) -> None:
+        self.fixture("no_keyguard_source")
+        result = self.run_state()
+        self.assert_state(
+            result,
+            state(keyguard="unknown", bouncer="hidden", lockout="unknown"),
+        )
+        self.assertIn("unknown", result.stdout)
+
     def test_lockout_timer(self) -> None:
         self.fixture("lockout_timer")
         self.assert_state(
@@ -150,6 +174,45 @@ class StateFieldTests(PhoneStateCase):
     def test_stay_on_null_is_unknown(self) -> None:
         self.fixture("stay_on_null")
         self.assert_state(self.run_state(), state(stay_on="unknown"))
+
+
+class KeyguardDelegateParseTests(unittest.TestCase):
+    POLICY = """WINDOW MANAGER POLICY STATE (dumpsys window policy)
+    mSafeMode=false mSystemReady=true
+    KeyguardServiceDelegate
+      showing={value}
+      inputRestricted=false
+      screenState=SCREEN_STATE_ON
+    Looper state:
+      showing=unrelated
+"""
+
+    def test_showing(self) -> None:
+        self.assertEqual(
+            parse_keyguard_delegate(self.POLICY.format(value="true")), "showing"
+        )
+
+    def test_dismissed(self) -> None:
+        self.assertEqual(
+            parse_keyguard_delegate(self.POLICY.format(value="false")),
+            "dismissed",
+        )
+
+    def test_missing_block_is_unknown(self) -> None:
+        self.assertEqual(
+            parse_keyguard_delegate(
+                "WINDOW MANAGER POLICY STATE (dumpsys window policy)\n"
+            ),
+            "unknown",
+        )
+
+    def test_block_without_showing_is_unknown(self) -> None:
+        self.assertEqual(
+            parse_keyguard_delegate(
+                "    KeyguardServiceDelegate\n      inputRestricted=false\n"
+            ),
+            "unknown",
+        )
 
 
 class StayOnMappingTests(unittest.TestCase):

@@ -24,6 +24,19 @@ class PrepareFlowTests(PhoneStateCase):
         self.pin(PIN)
         self.write_fixture("stay_on.txt", "7\n")
 
+    def test_avd_keyguard_falls_back_to_window_policy(self) -> None:
+        # The regression from wireless-adb-keeper's emulator tier: the AVD has
+        # an unlocked keyguard that SystemUI does not name, so prepare used to
+        # exit 1 with keyguard=unknown before any suite ran.
+        self.fixture("avd_systemui")
+        self.pin(PIN)
+        result = self.run_prepare("--json", env=self.env(PHONE_PIN=PIN))
+        self.assertEqual(result.code, 0, result.stderr)
+        body = json.loads(result.stdout)
+        self.assertEqual(body["keyguard"], "dismissed")
+        self.assertEqual(body["serial"], "R58M12345AB")
+        self.assertEqual(self.pin_entries(result), [])
+
     def test_locked_screen_off_usb_tcp_prepares_one_phone(self) -> None:
         self.locked_screen_off()
         result = self.run_prepare("--json", env=self.env(PHONE_PIN=PIN))

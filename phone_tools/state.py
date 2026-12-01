@@ -34,6 +34,15 @@ _KEYGUARD_RE = re.compile(
     r"\bmIsKeyguardShowing[ \t]*[:=][ \t]*(true|false)\b", re.I
 )
 _BOUNCER_RE = re.compile(r"\bmBouncerVisible[ \t]*[:=][ \t]*(true|false)\b", re.I)
+# Some images (the API 35 AVD is one) do not expose mIsKeyguardShowing in the
+# SystemUI service dump. WindowManager's policy dump always prints the
+# KeyguardServiceDelegate block, whose own state line is a bare `showing=`.
+_KEYGUARD_DELEGATE_RE = re.compile(
+    r"^[ \t]*KeyguardServiceDelegate[ \t]*$", re.M
+)
+_DELEGATE_SHOWING_RE = re.compile(
+    r"^[ \t]*showing[ \t]*=[ \t]*(true|false)[ \t]*$", re.M
+)
 _LOCKOUT_DEADLINE_RE = re.compile(
     r"\b(?:mKeyguardLockoutDeadline|mLockoutAttemptDeadline|mLockoutDeadline|"
     r"LockoutAttemptDeadline)[ \t]*[=:][ \t]*(-?\d+)\b"
@@ -111,6 +120,22 @@ def parse_lockout(text: str) -> str:
     if flagged is False:
         return "none"
     return "unknown"
+
+
+def parse_keyguard_delegate(text: str) -> str:
+    """`showing`, `dismissed` or `unknown` from `dumpsys window policy`.
+
+    The delegate block starts with its class name and prints `showing=` second.
+    Read only that block: other sections of the policy dump have unrelated
+    `showing` fields. A missing block or line is `unknown`, never dismissed.
+    """
+    header = _KEYGUARD_DELEGATE_RE.search(text)
+    if header is None:
+        return "unknown"
+    match = _DELEGATE_SHOWING_RE.search(text, header.end(), header.end() + 2000)
+    if match is None:
+        return "unknown"
+    return "showing" if match.group(1).lower() == "true" else "dismissed"
 
 
 def parse_systemui(text: str) -> dict[str, str]:
@@ -193,16 +218,30 @@ def collect(
         adb,
         serial,
         ("dumpsys", "activity", "service", "com.android.systemui"),
-        lambda text: bool(_KEYGUARD_RE.search(text) and _BOUNCER_RE.search(text)),
+        lambda text: bool(_BOUNCER_RE.search(text)),
     )
     stay_on = adb.shell(serial, "settings", "get", "global", "stay_on_while_plugged_in")
 
     lock_screen = parse_systemui(systemui)
+    keyguard = lock_screen["keyguard"]
+    if keyguard == "unknown":
+        # The optional fallback must not turn an unanswered keyguard into an
+        # adb failure: a state read that got this far still reports unknown.
+        try:
+            policy = _read_with_retry(
+                adb,
+                serial,
+                ("dumpsys", "window", "policy"),
+                lambda text: "KeyguardServiceDelegate" in text,
+            )
+        except AdbError:
+            policy = ""
+        keyguard = parse_keyguard_delegate(policy)
     return {
         "serial": serial,
         "transport": device.transport,
         "screen": parse_screen(display, power),
-        "keyguard": lock_screen["keyguard"],
+        "keyguard": keyguard,
         "bouncer": lock_screen["bouncer"],
         "lockout": lock_screen["lockout"],
         "stay_on": parse_stay_on(stay_on),
