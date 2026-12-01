@@ -141,7 +141,7 @@ class StateFieldTests(PhoneStateCase):
             state(keyguard="dismissed", bouncer="hidden", lockout="unknown"),
         )
         policy_calls = [
-            call for call in result.calls if call[-3:] == ["window", "policy"]
+            call for call in result.calls if call[-3:] == ["dumpsys", "window", "policy"]
         ]
         self.assertEqual(len(policy_calls), 1)
 
