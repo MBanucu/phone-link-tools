@@ -8,6 +8,7 @@ FAKE_ADB_DIR at a directory containing:
     display.txt            `dumpsys display`
     power.txt              `dumpsys power`
     systemui.txt           `dumpsys activity service com.android.systemui`
+    window_policy.txt      `dumpsys window policy`
     stay_on.txt            `settings get global stay_on_while_plugged_in`
     boot_completed.txt     `getprop sys.boot_completed`
 
@@ -54,6 +55,7 @@ FIXTURES = {
     ("dumpsys", "display"): "display.txt",
     ("dumpsys", "power"): "power.txt",
     ("dumpsys", "activity", "service", "com.android.systemui"): "systemui.txt",
+    ("dumpsys", "window", "policy"): "window_policy.txt",
     ("settings", "get", "global", "stay_on_while_plugged_in"): "stay_on.txt",
     ("getprop", "sys.boot_completed"): "boot_completed.txt",
 }
@@ -78,6 +80,10 @@ KEYGUARD = re.compile(
     r"\bmIsKeyguardShowing[ \t]*[:=][ \t]*(true|false)\b", re.I
 )
 BOUNCER = re.compile(r"\bmBouncerVisible[ \t]*[:=][ \t]*(true|false)\b", re.I)
+DELEGATE_HEADER = re.compile(r"^[ \t]*KeyguardServiceDelegate[ \t]*$", re.M)
+DELEGATE_SHOWING = re.compile(
+    r"^[ \t]*showing[ \t]*=[ \t]*(true|false)[ \t]*$", re.M
+)
 
 
 def die(message: str, code: int = 1) -> None:
@@ -141,15 +147,45 @@ def wake(root: Path) -> bool:
     return bool(DISPLAY_ON.search(display) and POWER_AWAKE.search(power))
 
 
+def delegate_state(root: Path) -> tuple[str | None, re.Match[str] | None]:
+    """The KeyguardServiceDelegate `showing=` value in window_policy.txt."""
+    path = root / "window_policy.txt"
+    if not path.exists():
+        return None, None
+    text = read_text(path)
+    header = DELEGATE_HEADER.search(text)
+    if header is None:
+        return None, None
+    match = DELEGATE_SHOWING.search(text, header.end(), header.end() + 2000)
+    return text, match
+
+
+def delegate_showing(root: Path) -> str | None:
+    _, match = delegate_state(root)
+    return match.group(1).lower() if match else None
+
+
+def set_delegate_showing(root: Path, value: bool) -> None:
+    text, match = delegate_state(root)
+    if text is None or match is None:
+        return
+    write_text(
+        root / "window_policy.txt",
+        text[: match.start(1)] + ("true" if value else "false") + text[match.end(1) :],
+    )
+
+
 def dismiss_keyguard(root: Path) -> None:
     prepared = root / "bouncer_systemui.txt"
-    if prepared.exists():
-        shutil.copyfile(prepared, root / "systemui.txt")
-        return
     path = root / "systemui.txt"
-    text = read_text(path)
-    if any(value.lower() == "true" for value in KEYGUARD.findall(text)):
-        write_text(path, set_bool(text, BOUNCER, True))
+    if prepared.exists():
+        shutil.copyfile(prepared, path)
+    else:
+        text = read_text(path)
+        if any(value.lower() == "true" for value in KEYGUARD.findall(text)):
+            write_text(path, set_bool(text, BOUNCER, True))
+    if any(value.lower() == "true" for value in KEYGUARD.findall(read_text(path))):
+        set_delegate_showing(root, True)
 
 
 def enter_pin(root: Path) -> None:
@@ -173,16 +209,22 @@ def enter_pin(root: Path) -> None:
         text = set_bool(text, KEYGUARD, False)
         text = set_bool(text, BOUNCER, False)
         write_text(path, text)
+        set_delegate_showing(root, False)
         return
 
     lockout = root / "lockout_systemui.txt"
     if lockout.exists():
         shutil.copyfile(lockout, root / "systemui.txt")
+    set_delegate_showing(root, True)
 
 
 def keyguard_dismissed(root: Path) -> bool:
     values = {value.lower() for value in KEYGUARD.findall(read_text(root / "systemui.txt"))}
-    return values == {"false"}
+    if values:
+        return values == {"false"}
+    # The API 35 AVD's SystemUI dump has no mIsKeyguardShowing; the policy
+    # dump's delegate block is the only source there.
+    return delegate_showing(root) == "false"
 
 
 def reboot(root: Path) -> None:

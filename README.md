@@ -160,7 +160,7 @@ JSON object and exits 0:
 | --- | --- |
 | `serial`, `transport` | selected from `adb devices -l`; `transport` is `usb` or `tcp` |
 | `screen` | `dumpsys display`'s `Display State=` and `dumpsys power`'s `mWakefulness=`; both must agree |
-| `keyguard`, `bouncer` | one `dumpsys activity service com.android.systemui` dump: `mIsKeyguardShowing:` and `mBouncerVisible=` |
+| `keyguard`, `bouncer` | `dumpsys activity service com.android.systemui`: `mIsKeyguardShowing:` and `mBouncerVisible=`. When that dump has no keyguard line (the API 35 AVD), `dumpsys window policy`'s `KeyguardServiceDelegate` `showing=` is the fallback |
 | `lockout` | lockout fields in the same SystemUI dump; `unknown` when the build exposes none |
 | `stay_on` | `settings get global stay_on_while_plugged_in` read back as a bitmask |
 | `pin_source` | `env` if `$PHONE_PIN` is set, else `file` if `$PHONE_SECRETS` has a `PHONE_PIN=` line, else `null` |
@@ -266,8 +266,12 @@ vendor dependent and need one recorded XPLORE 2 run:
   realtime milliseconds, `> 0` means counting down) or a boolean lockout field
   in the SystemUI dump. A build that prints none reports `unknown`.
 - `keyguard`/`bouncer` — `mIsKeyguardShowing:` and `mBouncerVisible=` in
-  `dumpsys activity service com.android.systemui`. A dump missing either line
-  is read once more, then the missing field reports `unknown`.
+  `dumpsys activity service com.android.systemui`. A build that omits the
+  keyguard line (the API 35 AVD does) is answered from
+  `dumpsys window policy`'s `KeyguardServiceDelegate` block, whose second field
+  is `showing=true|false`. A dump missing the bouncer line is read once more,
+  then the missing field reports `unknown`; when neither source has a keyguard
+  answer it stays `unknown`.
 - `screen` — `Display State=ON|OFF` plus `mWakefulness=Awake|Asleep`. `DOZE`
   and the suspend states count as off; anything else is `unknown`.
 - `stay_on` — a bitmask (`1` ac, `2` usb, `4` wireless); values outside `0..7`
@@ -436,7 +440,9 @@ reference XPLORE 2. They are not tunables; changing them changes the commands.
 - **The bouncer is `FLAG_SECURE`.** A screenshot or `screencap` of the PIN
   screen is black, so unlock cannot be verified from pixels. Verification is
   system state: `mIsKeyguardShowing` / `mBouncerVisible` in the SystemUI dump,
-  with the display and power state. The tool never OCRs and never screenshots.
+  or the `KeyguardServiceDelegate` `showing=` line in the WindowManager policy
+  dump on images that omit the SystemUI field, with the display and power
+  state. The tool never OCRs and never screenshots.
 - **`dumpsys activity` is slower and keyguard-only.** The
   `dumpsys activity service com.android.systemui` dump that carries the
   keyguard and bouncer fields costs noticeably more than `dumpsys display` or

@@ -11,6 +11,7 @@ files it changes:
 | `display.txt` | `dumpsys display` |
 | `power.txt` | `dumpsys power` |
 | `systemui.txt` | `dumpsys activity service com.android.systemui` |
+| `window_policy.txt` | `dumpsys window policy` |
 | `stay_on.txt` | `settings get global stay_on_while_plugged_in` |
 | `boot_completed.txt` | `getprop sys.boot_completed` |
 
@@ -40,8 +41,11 @@ The stay-on record itself is not a fixture: the harness points
 
 `screen_off_locked/` starts with the panel off, the keyguard showing and no
 bouncer; `lockout_after_wrong/` has the normal bouncer plus a lockout dump for
-the fake to switch to; `wake_fail/` keeps the panel off. The fake compares the
-stdin PIN with `correct_pin.txt` and records `pin_attempts.txt`, a counter
+the fake to switch to; `wake_fail/` keeps the panel off. `avd_systemui/` is the
+API 35 AOSP shape: the SystemUI dump names the bouncer but not the keyguard, so
+`window_policy.txt`'s `KeyguardServiceDelegate` is the only source;
+`no_keyguard_source/` has neither and must stay `unknown`. The fake compares
+the stdin PIN with `correct_pin.txt` and records `pin_attempts.txt`, a counter
 only; it never writes the value it received.
 
 The field shapes are the AOSP ones this parser targets, narrowed to the lines

@@ -51,15 +51,25 @@ class Outcome:
 PIN_SCRIPT = 'IFS= read -r p\ninput text "$p"\n'
 
 # Runs on the phone so a slow keyguard dismissal costs no host sleeps. A dump
-# without the marker is not a dismissal: unknown stays locked.
-# The dump goes straight into grep. Round-tripping it through a shell variable
-# and `printf` execs /system/bin/printf with the whole dump as one argument,
-# which fails with "Argument list too long" on this phone (the SystemUI dump is
-# several megabytes); grep -q also stops reading at the first match.
+# without the marker is not a dismissal: unknown stays locked. The SystemUI
+# service dump has mIsKeyguardShowing on the phone; some images (the API 35
+# AVD) only print the WindowManager KeyguardServiceDelegate block, so that is
+# the second source. The dump goes straight into grep. Round-tripping it
+# through a shell variable and `printf` execs /system/bin/printf with the whole
+# dump as one argument, which fails with "Argument list too long" on this phone
+# (the SystemUI dump is several megabytes); grep -q also stops reading at the
+# first match.
 VERIFY_SCRIPT = r"""
+dismissed() {
+  dumpsys activity service com.android.systemui 2>/dev/null |
+    grep -Eq 'mIsKeyguardShowing[[:space:]]*[:=][[:space:]]*false' && return 0
+  dumpsys window policy 2>/dev/null |
+    awk '/^[[:space:]]*KeyguardServiceDelegate[[:space:]]*$/ { found=1; next }
+         found && /^[[:space:]]*showing[[:space:]]*=/ { print; exit }' |
+    grep -Eq 'showing[[:space:]]*=[[:space:]]*false'
+}
 for i in 1 2 3 4 5 6 7 8 9 10; do
-  if dumpsys activity service com.android.systemui 2>/dev/null |
-       grep -Eq 'mIsKeyguardShowing[[:space:]]*[:=][[:space:]]*false'; then
+  if dismissed; then
     echo DISMISSED
     exit 0
   fi
